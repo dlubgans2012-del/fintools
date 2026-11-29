@@ -29,17 +29,20 @@ export function usePreferences() {
     staleTime: Infinity,
   });
   const mutation = useMutation({
-    mutationFn: (patch: PreferencesPatch) => api<Preferences>('/settings', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    }),
+    mutationFn: (patch: PreferencesPatch | null) => patch === null
+      ? api<Preferences>('/settings/reset', { method: 'PUT' })
+      : api<Preferences>('/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      }),
     onSuccess: (preferences) => queryClient.setQueryData(queryKey, preferences),
   });
 
   return {
     query,
     save: mutation.mutate,
+    reset: () => mutation.mutate(null),
     saving: mutation.isPending,
     saveError: mutation.isError,
   };

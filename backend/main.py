@@ -12,6 +12,7 @@ from starlette.staticfiles import StaticFiles
 from backend.api.routes import router
 from backend.config import ROOT, Config
 from backend.storage.database import make_engine, migrate
+from backend.storage.preferences import InvalidStoredPreferences
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,15 @@ def create_app(
                 ],
             },
         )
+
+    @app.exception_handler(InvalidStoredPreferences)
+    async def invalid_settings(
+        _: Request, error: InvalidStoredPreferences
+    ) -> JSONResponse:
+        logger.warning(
+            "Local settings need an explicit reset (%s)", type(error).__name__
+        )
+        return JSONResponse(status_code=503, content={"error": "settings_invalid"})
 
     @app.exception_handler(SQLAlchemyError)
     async def storage_error(_: Request, error: SQLAlchemyError) -> JSONResponse:

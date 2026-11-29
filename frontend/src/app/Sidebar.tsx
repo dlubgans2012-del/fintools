@@ -4,9 +4,9 @@ import { Button } from '../components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import { navigation, settingsDestination, type Destination } from './navigation';
 
-export function Brand({ compact = false, onNavigate }: { compact?: boolean; onNavigate?: () => void }) {
+export function Brand({ compact = false, onNavigate }: { compact?: boolean; onNavigate?: (path: string) => void }) {
   return (
-    <Link to="/" className="brand" aria-label="Capital Atlas — обзор" onClick={onNavigate}>
+    <Link to="/" className="brand" aria-label="Capital Atlas — обзор" onClick={() => onNavigate?.('/')}>
       <span className="brand-mark"><Layers3 size={21} strokeWidth={1.9} aria-hidden /></span>
       {!compact && <span>Capital <b>Atlas</b></span>}
     </Link>
@@ -16,10 +16,10 @@ export function Brand({ compact = false, onNavigate }: { compact?: boolean; onNa
 function SideLink({ item, compact, onNavigate }: {
   item: Destination;
   compact: boolean;
-  onNavigate?: () => void;
+  onNavigate?: (path: string) => void;
 }) {
   const navLink = (
-    <NavLink to={item.path} end className="side-link" aria-label={item.label} onClick={onNavigate}>
+    <NavLink to={item.path} end className="side-link" aria-label={item.label} onClick={() => onNavigate?.(item.path)}>
       <item.icon size={17} strokeWidth={1.7} aria-hidden />
       {!compact && <span>{item.label}</span>}
     </NavLink>
@@ -34,7 +34,7 @@ function SideLink({ item, compact, onNavigate }: {
 
 export function SidebarNavigation({ compact = false, onNavigate }: {
   compact?: boolean;
-  onNavigate?: () => void;
+  onNavigate?: (path: string) => void;
 }) {
   return (
     <nav className="sidebar-nav" aria-label="Основная навигация">

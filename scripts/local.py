@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -12,10 +13,18 @@ FRONTEND = ROOT / "frontend"
 
 def npm(*args: str, env: dict[str, str] | None = None) -> None:
     executable = "npm.cmd" if os.name == "nt" else "npm"
+    if shutil.which(executable) is None or shutil.which("node") is None:
+        raise SystemExit("Node.js 24 LTS and npm are required in PATH.")
     subprocess.run([executable, *args], cwd=FRONTEND, env=env, check=True)
 
 
 def install(browser: bool) -> None:
+    if sys.version_info < (3, 12):
+        raise SystemExit("Python 3.12 or newer is required.")
+    if not shutil.which("node") or not shutil.which(
+        "npm.cmd" if os.name == "nt" else "npm"
+    ):
+        raise SystemExit("Node.js 24 LTS and npm are required in PATH.")
     manifest = "requirements-dev.txt" if browser else "requirements.txt"
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "-r", f"backend/{manifest}"],
@@ -77,7 +86,11 @@ def main() -> None:
         else:
             test()
     except subprocess.CalledProcessError as error:
-        raise SystemExit(error.returncode) from error
+        print(
+            f"Capital Atlas {args.command} failed (exit {error.returncode}).",
+            file=sys.stderr,
+        )
+        raise SystemExit(error.returncode) from None
     except KeyboardInterrupt:
         raise SystemExit(130) from None
 

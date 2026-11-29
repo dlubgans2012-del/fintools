@@ -3,16 +3,17 @@ import { SegmentedControl } from '../../components/SegmentedControl';
 import { Card } from '../../components/ui/card';
 import type { Period, Theme } from '../settings/preferences';
 import { Chart } from './Chart';
+import { HistoryTable } from './HistoryTable';
 import { capitalOption } from './chartOptions';
 import { formatChange, formatDate, formatMoney, formatMoneyChange } from './format';
 import type { CapitalSeries } from './types';
 
 export const periodOptions: readonly { value: Period; label: string; accessibleLabel: string }[] = [
-  { value: '1m', label: '1М', accessibleLabel: '1 месяц' },
-  { value: '3m', label: '3М', accessibleLabel: '3 месяца' },
-  { value: '6m', label: '6М', accessibleLabel: '6 месяцев' },
-  { value: '1y', label: '1Г', accessibleLabel: '1 год' },
-  { value: '3y', label: '3Г', accessibleLabel: '3 года' },
+  { value: '1m', label: '1М', accessibleLabel: '1М — 1 месяц' },
+  { value: '3m', label: '3М', accessibleLabel: '3М — 3 месяца' },
+  { value: '6m', label: '6М', accessibleLabel: '6М — 6 месяцев' },
+  { value: '1y', label: '1Г', accessibleLabel: '1Г — 1 год' },
+  { value: '3y', label: '3Г', accessibleLabel: '3Г — 3 года' },
   { value: 'all', label: 'Всё', accessibleLabel: 'Всё время' },
 ];
 
@@ -30,7 +31,7 @@ export function CapitalCard({ series, selected, theme, disabled, onChange }: {
       <div className="panel-heading capital-heading">
         <div>
           <h2>Динамика капитала</h2>
-          <p>Чистый капитал, USD</p>
+          <p>{series.points.some((point) => point.interpolated) ? 'Чистый капитал, USD · промежуточные точки рассчитаны' : 'Чистый капитал, USD'}</p>
         </div>
         <SegmentedControl label="Период динамики капитала" items={periodOptions} value={selected} disabled={disabled} onChange={onChange} />
       </div>
@@ -49,6 +50,7 @@ export function CapitalCard({ series, selected, theme, disabled, onChange }: {
           <span><i className="capital-key" aria-hidden />Чистый капитал</span>
           <span data-testid="capital-date-range">{formatDate(series.start)} — {formatDate(series.end)}</span>
         </div>
+        <HistoryTable title="История капитала" points={series.points} />
       </div>
     </Card>
   );

@@ -16,7 +16,7 @@ export interface CapitalSeries {
   end: string;
   change: number;
   change_percent: string;
-  points: { date: string; value: number }[];
+  points: { date: string; value: number; interpolated: boolean }[];
 }
 
 export interface Share {

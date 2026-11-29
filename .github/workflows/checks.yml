@@ -16,8 +16,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        working-directory: Капитал Atlas
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: Капитал Atlas
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -25,16 +30,52 @@ jobs:
         with:
           node-version: '24'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: Капитал Atlas/frontend/package-lock.json
+      - name: Check Git index for private files
+        run: python scripts/check_repository.py
       - name: Install application and Chromium (Linux)
         if: runner.os == 'Linux'
         run: |
           bash scripts/install.sh --with-tests
           npm --prefix frontend exec -- playwright install-deps chromium
-      - name: Install application and Chromium (Windows)
+      - name: Install on Windows PowerShell 5.1 without the py launcher
         if: runner.os == 'Windows'
-        run: ./scripts/install.ps1 -WithTests
+        shell: powershell
+        run: |
+          function Get-Command {
+            [CmdletBinding()]
+            param([string]$Name, [System.Management.Automation.CommandTypes]$CommandType)
+            if ($Name -ne 'py') { Microsoft.PowerShell.Core\Get-Command @PSBoundParameters }
+          }
+          ./scripts/install.ps1 -WithTests
+          exit $LASTEXITCODE
+      - name: Repeat installation on PowerShell 7
+        if: runner.os == 'Windows'
         shell: pwsh
+        run: ./scripts/install.ps1 -WithTests
+      - name: Smoke test the local Windows launcher
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $DataDir = Join-Path $env:RUNNER_TEMP ('atlas-' + [guid]::NewGuid())
+          $env:CAPITAL_ATLAS_DATA_DIR = $DataDir
+          $Server = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @(
+            '-NoProfile', '-File', 'scripts/run.ps1', '-Port', '4175'
+          ) -WorkingDirectory (Get-Location).Path -PassThru
+          try {
+            $Deadline = (Get-Date).AddSeconds(20)
+            do {
+              if ($Server.HasExited) { throw "Launcher exited with code $($Server.ExitCode)." }
+              try {
+                $Health = Invoke-RestMethod http://127.0.0.1:4175/api/v1/health -TimeoutSec 2
+                if ($Health.status -eq 'ok') { break }
+              } catch { Start-Sleep -Milliseconds 300 }
+            } while ((Get-Date) -lt $Deadline)
+            if ($Health.status -ne 'ok') { throw 'The local API did not become ready.' }
+            if (-not (Test-Path (Join-Path $DataDir 'settings.sqlite3'))) { throw 'No local SQLite file.' }
+          } finally {
+            if (-not $Server.HasExited) { taskkill.exe /PID $Server.Id /T /F }
+          }
       - name: Run checks (Linux)
         if: runner.os == 'Linux'
         run: bash scripts/test.sh
@@ -48,5 +89,5 @@ jobs:
           name: capital-atlas-browser-${{ runner.os }}
           if-no-files-found: ignore
           path: |
-            artifacts/screenshots/
-            frontend/test-results/
+            Капитал Atlas/artifacts/screenshots/
+            Капитал Atlas/frontend/test-results/

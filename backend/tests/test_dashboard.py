@@ -55,3 +55,15 @@ def test_decimal_rounding():
     assert percentage(12345, 100000) == Decimal("12.3")
     assert percentage(12350, 100000) == Decimal("12.4")
     assert percentage(-12350, 100000) == Decimal("-12.4")
+
+
+def test_short_period_marks_only_calculated_points():
+    monthly_anchors = {point.date for point in get_dashboard("1y").capital.points}
+    for period in ("1m", "3m"):
+        points = get_dashboard(period).capital.points
+        assert any(point.interpolated for point in points)
+        assert all(
+            point.interpolated == (point.date not in monthly_anchors)
+            for point in points
+        )
+    assert not any(point.interpolated for point in get_dashboard("all").capital.points)
