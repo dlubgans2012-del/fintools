@@ -1,0 +1,52 @@
+name: Capital Atlas checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install application and Chromium (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/install.sh --with-tests
+          npm --prefix frontend exec -- playwright install-deps chromium
+      - name: Install application and Chromium (Windows)
+        if: runner.os == 'Windows'
+        run: ./scripts/install.ps1 -WithTests
+        shell: pwsh
+      - name: Run checks (Linux)
+        if: runner.os == 'Linux'
+        run: bash scripts/test.sh
+      - name: Run checks (Windows)
+        if: runner.os == 'Windows'
+        run: ./scripts/test.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capital-atlas-browser-${{ runner.os }}
+          if-no-files-found: ignore
+          path: |
+            artifacts/screenshots/
+            frontend/test-results/
