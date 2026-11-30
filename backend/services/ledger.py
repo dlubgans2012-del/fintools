@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
-from sqlalchemy import and_, exists, func, insert, or_, select, update
+from sqlalchemy import exists, func, insert, or_, select, update
 from sqlalchemy.engine import Connection, Engine
 
 from backend.api.ledger_schemas import (
@@ -663,7 +663,7 @@ def correct(engine: Engine, event_id: int, payload: EventInput, key: str):
         }
 
 
-def event_query():
+def event_query(account_id: str | None = None):
     reversal = events.alias("reversal")
     replacement = events.alias("replacement")
     original = events.alias("original")
@@ -679,7 +679,7 @@ def event_query():
             related, related.c.id == func.json_extract(command, "$.related_account_id")
         )
     )
-    return select(
+    query = select(
         events,
         reversal.c.id.label("reversed_by"),
         replacement.c.id.label("replaced_by"),
@@ -688,6 +688,9 @@ def event_query():
         primary.c.currency_code.label("currency_code"),
         func.json_extract(command, "$.amount_minor").label("amount_minor"),
     ).select_from(source)
+    if account_id:
+        query = query.where(or_(primary.c.id == account_id, related.c.id == account_id))
+    return query
 
 
 def event_history(
@@ -700,7 +703,7 @@ def event_history(
     limit=50,
     offset=0,
 ) -> list[EventSummary]:
-    query = event_query()
+    query = event_query(account_id)
     if start and end_exclusive and start >= end_exclusive:
         raise LedgerError("invalid_date_range")
     if start:
@@ -709,27 +712,6 @@ def event_history(
         query = query.where(events.c.effective_date < end_exclusive)
     if kind:
         query = query.where(events.c.type == kind)
-    if account_id:
-        line_exists = exists(
-            select(journal_lines.c.line_no)
-            .where(
-                journal_lines.c.event_id == events.c.id,
-                or_(
-                    journal_lines.c.account_id == account_id,
-                    accounts.c.system_code == f"interest:{account_id}",
-                ),
-            )
-            .join(accounts, accounts.c.id == journal_lines.c.account_id)
-        )
-        draft_matches = and_(
-            events.c.status == "draft",
-            or_(
-                func.json_extract(events.c.command, "$.account_id") == account_id,
-                func.json_extract(events.c.command, "$.related_account_id")
-                == account_id,
-            ),
-        )
-        query = query.where(or_(line_exists, draft_matches))
     with engine.connect() as connection:
         return [
             EventSummary(**row)

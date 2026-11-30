@@ -639,3 +639,20 @@ def test_currency_isolation_and_overdraft(engine):
     }
     assert (totals["USD"].assets_minor, totals["USD"].liabilities_minor) == ("0", "100")
     assert (totals["EUR"].assets_minor, totals["EUR"].liabilities_minor) == ("200", "0")
+
+
+def test_history_matches_related_accounts_without_lines_and_their_reversals(engine):
+    cash, debt = account(engine, "Банк"), account(engine, "Долг", "liability")
+    interest = event(engine, "interest_payment", cash, "50", debt)
+    assert {line.account_id for line in interest.lines}.isdisjoint({debt})
+    reversal = ledger.reverse(engine, interest.id, "reverse-interest")
+    assert [row.id for row in ledger.event_history(engine, account_id=debt)] == [
+        reversal.id,
+        interest.id,
+    ]
+
+    withheld = event(engine, "salary", cash, "500", tax_minor="500")
+    assert {line.account_id for line in withheld.lines}.isdisjoint({cash})
+    assert [
+        row.id for row in ledger.event_history(engine, account_id=cash, kind="salary")
+    ] == [withheld.id]
