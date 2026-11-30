@@ -17,8 +17,8 @@ export function SegmentedControl<T extends string>({ label, items, value, onChan
           variant="ghost"
           aria-label={item.accessibleLabel}
           aria-pressed={item.value === value}
-          disabled={disabled}
-          onClick={() => { if (item.value !== value) onChange(item.value); }}
+          aria-disabled={disabled || undefined}
+          onClick={() => { if (!disabled && item.value !== value) onChange(item.value); }}
         >
           {item.label}
         </Button>

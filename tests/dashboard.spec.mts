@@ -57,6 +57,7 @@ test('desktop navigation opens every module and supports direct reload', async (
     await link.click();
     await expect(page).toHaveURL(new RegExp(`${path}$`));
     await expect(link).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('main')).toBeFocused();
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Будущий модуль' })).toBeVisible();
   }
@@ -89,11 +90,15 @@ test('theme and collapsed navigation survive a reload', async ({ page }) => {
 
 test('capital periods, chart tooltip and alternative views work and persist', async ({ page }) => {
   await openDashboard(page);
+  const external: string[] = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).origin !== new URL(page.url()).origin) external.push(request.url());
+  });
   const group = page.getByRole('group', { name: 'Период динамики капитала' });
   const ranges = [
-    ['1 месяц', /30 сентября 2026/], ['3 месяца', /31 июля 2026/],
-    ['6 месяцев', /30 апреля 2026/], ['1 год', /31 октября 2025/],
-    ['3 года', /31 октября 2023/], ['Всё время', /30 ноября 2022/],
+    ['1М — 1 месяц', /30 сентября 2026/], ['3М — 3 месяца', /31 июля 2026/],
+    ['6М — 6 месяцев', /30 апреля 2026/], ['1Г — 1 год', /31 октября 2025/],
+    ['3Г — 3 года', /31 октября 2023/], ['Всё время', /30 ноября 2022/],
   ] as const;
   for (const [name, start] of ranges) {
     const button = group.getByRole('button', { name, exact: true });
@@ -113,6 +118,8 @@ test('capital periods, chart tooltip and alternative views work and persist', as
   ]);
   await page.getByRole('button', { name: 'Таблица', exact: true }).click();
   await expect(page.getByRole('table').getByRole('row')).toHaveCount(13);
+  const october = page.getByRole('table').getByRole('row', { name: /окт\. 26/ });
+  await expect(october.getByRole('cell')).toHaveText(['$8 460', '$4 820']);
   await page.getByRole('button', { name: 'Источники', exact: true }).click();
   await expect(page.getByRole('list', { name: 'Источники пассивного дохода' }).getByRole('listitem')).toHaveCount(3);
   await page.reload();
@@ -120,6 +127,10 @@ test('capital periods, chart tooltip and alternative views work and persist', as
   await expect(currencies).toBeVisible();
   await expect(page.getByRole('table')).toBeVisible();
   await expect(page.getByRole('list', { name: 'Источники пассивного дохода' })).toBeVisible();
+  await expect(currencies.getByRole('listitem').filter({ hasText: 'USD' })).toContainText('68,7%');
+  await expect(page.getByRole('list', { name: 'Источники пассивного дохода' }).getByRole('listitem')
+    .filter({ hasText: 'Аренда' })).toContainText('$650');
+  expect(external).toEqual([]);
 });
 
 test('dashboard can retry a transient API failure', async ({ page }) => {
@@ -146,10 +157,67 @@ test.describe('mobile drawer', () => {
     await dialog.getByRole('link', { name: 'Финансовые цели' }).tap();
     await expect(dialog).toBeHidden();
     await expect(page.getByRole('heading', { name: 'Финансовые цели' })).toBeVisible();
+    await expect(page.getByRole('main')).toBeFocused();
     await toggle.tap();
     await dialog.getByRole('button', { name: 'Закрыть меню' }).tap();
     await expect(dialog).toBeHidden();
+
+    await page.getByRole('link', { name: 'Вернуться к обзору' }).tap();
+    const chart = page.getByRole('img', { name: 'График чистого капитала' });
+    const canvas = chart.locator('canvas');
+    await canvas.scrollIntoViewIfNeeded();
+    const area = await canvas.boundingBox();
+    if (!area) throw new Error('Capital chart is not visible on mobile');
+    await canvas.tap({ position: { x: Math.round(64 + (area.width - 77) * 181 / 365), y: 90 } });
+    await expect(chart.locator('.chart-tooltip')).toContainText('30 апреля 2026');
+    await expect(chart.locator('.chart-tooltip')).toContainText('$236 500');
   });
+});
+
+test('keyboard can open both histories and read real values', async ({ page }) => {
+  await openDashboard(page);
+  const periods = page.getByRole('group', { name: 'Период динамики капитала' });
+  const buttons = periods.getByRole('button');
+  for (const button of await buttons.all()) {
+    const label = await button.innerText();
+    await expect(button).toHaveAccessibleName(new RegExp('^' + label));
+  }
+  const period = periods.getByRole('button', { name: '1М — 1 месяц', exact: true });
+  await period.focus();
+  await page.keyboard.press('Enter');
+  await expect(period).toHaveAttribute('aria-pressed', 'true');
+  await expect(period).toBeFocused();
+  await expect(page.getByTestId('capital-date-range')).toContainText('30 сентября 2026');
+
+  const capital = page.locator('summary').filter({ hasText: /^История капитала$/ });
+  await capital.focus();
+  await page.keyboard.press('Enter');
+  const table = page.getByRole('table', { name: 'История капитала, USD' });
+  await expect(table).toBeVisible();
+  await expect(table.getByRole('row', { name: /31 октября 2026/ }).getByRole('cell')).toHaveText('$247 950');
+  await expect(table.getByRole('row', { name: /3 октября 2026.*интерполяция/ })).toBeAttached();
+
+  const passive = page.locator('summary').filter({ hasText: /^История пассивного дохода$/ });
+  await passive.focus();
+  await page.keyboard.press('Space');
+  const income = page.getByRole('table', { name: 'История пассивного дохода, USD' });
+  await expect(income).toBeVisible();
+  await expect(income.getByRole('row', { name: /октябрь 2026/ }).getByRole('cell')).toHaveText('$1 345');
+});
+
+test('invalid settings offer a user-initiated reset', async ({ page, request }) => {
+  await request.patch('/api/v1/settings', { data: { theme: 'light' } });
+  await page.route('**/api/v1/settings', (route) => route.fulfill({
+    status: 503, json: { error: 'settings_invalid' },
+  }), { times: 1 });
+  await page.goto('/');
+  await expect(page.getByRole('alert')).toContainText('Настройки повреждены');
+  expect((await (await request.get('/api/v1/settings')).json()).theme).toBe('light');
+  const reset = page.waitForResponse((response) => response.url().endsWith('/settings/reset'));
+  await page.getByRole('button', { name: 'Сбросить настройки' }).click();
+  expect((await reset).request().method()).toBe('PUT');
+  await expect(page.getByRole('heading', { name: 'Обзор капитала' })).toBeVisible();
+  expect((await (await request.get('/api/v1/settings')).json()).theme).toBe('dark');
 });
 
 const viewports = [

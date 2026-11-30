@@ -2,6 +2,7 @@ import { SegmentedControl } from '../../components/SegmentedControl';
 import { Card } from '../../components/ui/card';
 import type { CashFlowView, PassiveView, Theme } from '../settings/preferences';
 import { Chart } from './Chart';
+import { HistoryTable } from './HistoryTable';
 import { allocationColors, cashFlowOption, flowColors, passiveOption } from './chartOptions';
 import { formatMoney, formatMonth, formatPercent } from './format';
 import type { CashMonth, Share } from './types';
@@ -14,7 +15,7 @@ function CashFlowTable({ months }: { months: CashMonth[] }) {
         <tbody>
           {[...months].reverse().map((month) => (
             <tr key={month.date}>
-              <th scope="row">{formatMonth(month.date)}</th>
+              <th scope="row"><time dateTime={month.date}>{formatMonth(month.date)}</time></th>
               <td>{formatMoney(month.income)}</td>
               <td>{formatMoney(month.expenses)}</td>
             </tr>
@@ -79,6 +80,8 @@ export function PassiveIncomeCard({ months, sources, theme, view, disabled, onCh
         <>
           {latest && <span className="passive-current">{formatMoney(latest.passive_income)} <small>за последний месяц</small></span>}
           <Chart className="flow-chart" name="График пассивного дохода" option={passiveOption(months, theme)} />
+          <HistoryTable title="История пассивного дохода" monthly
+            points={months.map((month) => ({ date: month.date, value: month.passive_income }))} />
         </>
       ) : (
         <ul className="source-list" aria-label="Источники пассивного дохода">

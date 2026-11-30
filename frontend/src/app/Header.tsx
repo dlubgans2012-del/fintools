@@ -1,6 +1,7 @@
 import { ChevronRight, Menu, Moon, Sun, X } from 'lucide-react';
 import { Dialog } from 'radix-ui';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../components/ui/tooltip';
 import type { Theme } from '../features/settings/preferences';
@@ -13,6 +14,14 @@ export function Header({ label, theme, toggleTheme, disabled }: {
   disabled: boolean;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
+  const { pathname } = useLocation();
+  const navigated = useRef(false);
+
+  function closeAfterNavigation(path: string) {
+    navigated.current = path !== (pathname.replace(/\/$/, '') || '/');
+    setMenuOpen(false);
+  }
+
   const themeLabel = theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему';
   return (
     <header className="topbar">
@@ -25,17 +34,22 @@ export function Header({ label, theme, toggleTheme, disabled }: {
           </Dialog.Trigger>
           <Dialog.Portal>
             <Dialog.Overlay className="mobile-overlay" />
-            <Dialog.Content className="mobile-drawer" aria-describedby={undefined}>
+            <Dialog.Content className="mobile-drawer" aria-describedby={undefined} onCloseAutoFocus={(event) => {
+              if (!navigated.current) return;
+              navigated.current = false;
+              event.preventDefault();
+              document.getElementById('main-content')?.focus();
+            }}>
               <Dialog.Title className="sr-only">Меню Capital Atlas</Dialog.Title>
               <div className="drawer-heading">
-                <Brand onNavigate={() => setMenuOpen(false)} />
+                <Brand onNavigate={closeAfterNavigation} />
                 <Dialog.Close asChild>
                   <Button variant="ghost" size="icon" className="icon-button" aria-label="Закрыть меню">
                     <X aria-hidden />
                   </Button>
                 </Dialog.Close>
               </div>
-              <SidebarNavigation onNavigate={() => setMenuOpen(false)} />
+              <SidebarNavigation onNavigate={closeAfterNavigation} />
             </Dialog.Content>
           </Dialog.Portal>
         </Dialog.Root>

@@ -1,11 +1,12 @@
 import { Box, MoveLeft } from 'lucide-react';
-import { lazy, Suspense, useLayoutEffect } from 'react';
+import { lazy, Suspense, useLayoutEffect, useRef } from 'react';
 import { Link, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { TooltipProvider } from '../components/ui/tooltip';
 import { SettingsPage } from '../features/settings/SettingsPage';
 import { usePreferences, type PreferencesContext } from '../features/settings/preferences';
+import { ApiError } from '../lib/api';
 import { Header } from './Header';
 import { Sidebar } from './Sidebar';
 import { ErrorPanel, Loading } from './Status';
@@ -15,12 +16,22 @@ const Dashboard = lazy(() => import('../features/dashboard/Dashboard').then((mod
 
 function Shell() {
   const { pathname } = useLocation();
-  const { query, save, saving, saveError } = usePreferences();
+  const priorPath = useRef(pathname);
+  const main = useRef<HTMLElement>(null);
+  const { query, save, reset, saving, saveError } = usePreferences();
   const currentPath = pathname.replace(/\/$/, '') || '/';
   const active = destinations.find((item) => item.path === currentPath);
   const label = active?.label ?? 'Страница не найдена';
   const theme = query.data?.theme ?? 'dark';
   const compact = query.data?.sidebar_collapsed ?? false;
+  const invalidSettings = query.error instanceof ApiError && query.error.code === 'settings_invalid';
+
+  useLayoutEffect(() => {
+    if (priorPath.current !== pathname) {
+      priorPath.current = pathname;
+      main.current?.focus();
+    }
+  }, [pathname]);
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -34,14 +45,18 @@ function Shell() {
         <Sidebar compact={compact} disabled={!query.data || saving} toggle={() => save({ sidebar_collapsed: !compact })} />
         <div className="workspace">
           <Header label={label} theme={theme} disabled={!query.data || saving} toggleTheme={() => save({ theme: theme === 'dark' ? 'light' : 'dark' })} />
-          <main className="main-content" id="main-content" tabIndex={-1}>
+          <main ref={main} className="main-content" id="main-content" tabIndex={-1}>
             {saveError && <p className="action-error" role="alert">Не удалось сохранить настройки. Повторите действие.</p>}
             {query.data ? (
               <Suspense fallback={<Loading label="Загрузка страницы…" />}>
                 <Outlet context={{ preferences: query.data, save, saving } satisfies PreferencesContext} />
               </Suspense>
             ) : query.isError ? (
-              <ErrorPanel label="Не удалось загрузить настройки." retry={() => void query.refetch()} />
+              <ErrorPanel
+                label={invalidSettings ? 'Настройки повреждены. Можно восстановить значения по умолчанию.' : 'Не удалось загрузить настройки.'}
+                retry={() => void query.refetch()}
+                action={invalidSettings ? { label: 'Сбросить настройки', run: reset, disabled: saving } : undefined}
+              />
             ) : (
               <Loading label="Загрузка настроек…" />
             )}

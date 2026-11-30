@@ -2,7 +2,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 Period = Literal["1m", "3m", "6m", "1y", "3y", "all"]
 Theme = Literal["dark", "light"]
@@ -22,13 +23,21 @@ class Preferences(BaseModel):
 
 
 class PreferencesUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    theme: Theme | None = None
-    sidebar_collapsed: bool | None = None
-    capital_period: Period | None = None
-    allocation_view: AllocationView | None = None
-    passive_view: PassiveView | None = None
-    cash_flow_view: CashFlowView | None = None
+    model_config = ConfigDict(
+        extra="forbid", strict=True, json_schema_extra={"minProperties": 1}
+    )
+    theme: Theme | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    sidebar_collapsed: bool | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    capital_period: Period | SkipJsonSchema[None] = Field(default_factory=lambda: None)
+    allocation_view: AllocationView | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+    passive_view: PassiveView | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
+    cash_flow_view: CashFlowView | SkipJsonSchema[None] = Field(
+        default_factory=lambda: None
+    )
 
     @model_validator(mode="after")
     def require_values(self) -> Self:
@@ -50,6 +59,7 @@ class Metric(BaseModel):
 class CapitalPoint(BaseModel):
     date: date
     value: int
+    interpolated: bool = False
 
 
 class CapitalSeries(BaseModel):

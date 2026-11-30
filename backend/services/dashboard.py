@@ -90,7 +90,9 @@ def capital_series(period: Period, anchors: list[CapitalPoint]) -> CapitalSeries
                     offset.to_integral_value(rounding=ROUND_HALF_UP)
                 )
                 samples.append(
-                    CapitalPoint(date=left.date + DAY * elapsed, value=amount)
+                    CapitalPoint(
+                        date=left.date + DAY * elapsed, value=amount, interpolated=True
+                    )
                 )
             samples.append(right)
         points = samples

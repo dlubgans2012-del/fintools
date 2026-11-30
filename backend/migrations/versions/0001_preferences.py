@@ -2,6 +2,9 @@
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.schema import CreateTable
+
+from backend.storage.database import StorageSetupError
 
 revision = "0001_preferences"
 down_revision = None
@@ -10,8 +13,9 @@ depends_on = None
 
 
 def upgrade() -> None:
-    table = op.create_table(
+    table = sa.Table(
         "preferences",
+        sa.MetaData(),
         sa.Column("id", sa.Integer, primary_key=True),
         sa.Column("theme", sa.String, nullable=False),
         sa.Column("sidebar_collapsed", sa.Boolean, nullable=False),
@@ -21,6 +25,25 @@ def upgrade() -> None:
         sa.Column("cash_flow_view", sa.String, nullable=False),
         sa.CheckConstraint("id = 1", name="preferences_singleton"),
     )
+    connection = op.get_bind()
+    create_table = CreateTable(table)
+    if op.get_context().as_sql or not sa.inspect(connection).has_table(table.name):
+        op.execute(create_table)
+    else:
+        # Old releases could commit the table before recording this revision.
+        # Accept only the original schema and keep any settings already present.
+        existing = connection.exec_driver_sql(
+            "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'preferences'"
+        ).scalar_one_or_none()
+        expected = str(create_table.compile(connection))
+        if existing is None or "".join(existing.split()) != "".join(expected.split()):
+            raise StorageSetupError(
+                "Unversioned preferences table has an unexpected schema. "
+                "Keep the settings database for manual recovery."
+            )
+        if connection.execute(sa.select(table.c.id)).scalar_one_or_none() == 1:
+            return
+
     op.bulk_insert(
         table,
         [

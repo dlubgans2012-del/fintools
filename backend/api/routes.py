@@ -1,17 +1,19 @@
 from fastapi import APIRouter, Request
-from sqlalchemy import text
 
 from backend.api.schemas import Dashboard, Period, Preferences, PreferencesUpdate
 from backend.services.dashboard import get_dashboard
-from backend.storage.preferences import read_preferences, update_preferences
+from backend.storage.preferences import (
+    read_preferences,
+    reset_preferences,
+    update_preferences,
+)
 
 router = APIRouter(prefix="/api/v1")
 
 
 @router.get("/health")
 def health(request: Request) -> dict[str, str]:
-    with request.app.state.engine.connect() as connection:
-        connection.execute(text("SELECT id FROM preferences WHERE id = 1")).scalar_one()
+    read_preferences(request.app.state.engine)
     return {"status": "ok"}
 
 
@@ -28,3 +30,8 @@ def settings(request: Request) -> Preferences:
 @router.patch("/settings", response_model=Preferences)
 def patch_settings(request: Request, patch: PreferencesUpdate) -> Preferences:
     return update_preferences(request.app.state.engine, patch)
+
+
+@router.put("/settings/reset", response_model=Preferences)
+def reset_settings(request: Request) -> Preferences:
+    return reset_preferences(request.app.state.engine)

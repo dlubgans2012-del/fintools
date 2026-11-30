@@ -640,3 +640,17 @@ main:focus { outline: 0; }
   .flow-panel { min-height: 260px; }
   .planning-row .panel { gap: 1px; }
 }
+
+.chart-history { margin-top: 8px; }
+.chart-history summary {
+  width: fit-content;
+  min-height: 24px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  color: var(--blue);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+.chart-history summary:hover { background: var(--surface-raised); }
+.chart-history .table-frame { margin-top: 4px; }
+.chart-history small { color: var(--muted); }

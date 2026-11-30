@@ -1,6 +1,6 @@
 import type { EChartsCoreOption } from 'echarts/core';
 import type { Theme } from '../settings/preferences';
-import { formatAxisMoney, formatMoney, formatMonth, formatShortDate } from './format';
+import { calendarDateAtCoordinate, calendarDateCoordinate, formatAxisMoney, formatDate, formatLongMonth, formatMoney, formatMonth, formatShortDate } from './format';
 import type { CapitalSeries, CashMonth, Share } from './types';
 
 export const allocationColors = ['#6595ff', '#9b82f1', '#51bad0', '#45b892', '#e8b46d', '#e981a0', '#8496b9'];
@@ -55,6 +55,10 @@ function timeSeriesAxis(theme: Theme, dates: string[], labels: string[], boundar
   };
 }
 
+const monthTooltipLabel = {
+  formatter: ({ value }: { value: string }) => formatLongMonth(value),
+};
+
 function moneyAxis(theme: Theme, scale: boolean) {
   const colors = chartTheme[theme];
   return {
@@ -77,23 +81,37 @@ export function capitalOption(series: CapitalSeries, theme: Theme): EChartsCoreO
   const colors = chartTheme[theme];
   const short = series.period === '1m' || series.period === '3m';
   const tickLabel = short ? formatShortDate : formatMonth;
+  const interpolated = new Set(series.points.filter((point) => point.interpolated)
+    .map((point) => calendarDateCoordinate(point.date)));
   return {
     useUTC: true,
     grid: { top: 16, right: 13, bottom: 29, left: 64 },
-    tooltip: { ...tooltip(theme, 'axis'), axisPointer: { snap: true, lineStyle: { color: colors.text, type: 'dashed' } } },
+    tooltip: {
+      ...tooltip(theme, 'axis'),
+      axisPointer: {
+        snap: true,
+        lineStyle: { color: colors.text, type: 'dashed' },
+        label: {
+          formatter: ({ value }: { value: number }) => {
+            const date = formatDate(calendarDateAtCoordinate(value));
+            return interpolated.has(value) ? `${date} · интерполяция` : date;
+          },
+        },
+      },
+    },
     xAxis: {
-      type: 'time', min: series.start, max: series.end,
+      type: 'time', min: calendarDateCoordinate(series.start), max: calendarDateCoordinate(series.end),
       axisTick: { show: false },
       axisLine: { lineStyle: { color: colors.grid } },
       axisLabel: {
         color: colors.text, fontSize: 10, margin: 12, hideOverlap: true,
-        formatter: (timestamp: number) => tickLabel(new Date(timestamp).toISOString().slice(0, 10)),
+        formatter: (timestamp: number) => tickLabel(calendarDateAtCoordinate(timestamp)),
       },
     },
     yAxis: moneyAxis(theme, true),
     series: [{
       name: 'Чистый капитал', type: 'line',
-      data: series.points.map((point) => [point.date, point.value]),
+      data: series.points.map((point) => [calendarDateCoordinate(point.date), point.value]),
       encode: { x: 0, y: 1, tooltip: [1] },
       symbol: 'circle', symbolSize: 7, showSymbol: false,
       lineStyle: { width: 2.5, color: colors.line }, itemStyle: { color: colors.line },
@@ -123,7 +141,7 @@ export function cashFlowOption(months: CashMonth[], theme: Theme): EChartsCoreOp
   const dates = months.map((month) => month.date);
   return {
     grid: { top: 15, right: 3, bottom: 28, left: 61 },
-    tooltip: { ...tooltip(theme, 'axis'), axisPointer: { type: 'shadow', shadowStyle: { color: colors.fill } } },
+    tooltip: { ...tooltip(theme, 'axis'), axisPointer: { type: 'shadow', shadowStyle: { color: colors.fill }, label: monthTooltipLabel } },
     xAxis: timeSeriesAxis(theme, dates, dates.map(formatMonth), true),
     yAxis: moneyAxis(theme, false),
     series: [
@@ -140,7 +158,7 @@ export function passiveOption(months: CashMonth[], theme: Theme): EChartsCoreOpt
   const dates = months.map((month) => month.date);
   return {
     grid: { top: 15, right: 12, bottom: 28, left: 58 },
-    tooltip: tooltip(theme, 'axis'),
+    tooltip: { ...tooltip(theme, 'axis'), axisPointer: { label: monthTooltipLabel } },
     xAxis: timeSeriesAxis(theme, dates, dates.map(formatMonth), false),
     yAxis: moneyAxis(theme, true),
     series: [{
