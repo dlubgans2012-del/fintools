@@ -1,0 +1,2956 @@
+{
+  "specification": "Capital Atlas financial fixtures",
+  "version": "CA-FM-1.1",
+  "as_of": "2026-11-30",
+  "synthetic_only": true,
+  "conventions": {
+    "money_input": "major currency units as decimal strings unless field ends _minor",
+    "rates": "decimal fraction:0.12 means12%",
+    "base_currency": "USD unless explicit",
+    "timezone": "scenario local date; timestamp UTC when Z",
+    "day_intervals": "start inclusive,end_exclusive excluded",
+    "default_rounding": "ROUND_HALF_EVEN; contract override explicit",
+    "decimal_precision": 50,
+    "no_float_in_application": true,
+    "status_mapping": "Metric API normalizes source statuses; reason is distinct string; persistence status need not match",
+    "assertion_semantics": "Expected object is subset of result; exact object keys/strings/null/booleans/integers, Decimal absolute tolerance for numeric result strings. Lists retain ordering. No unexplained extra numeric result substitutes null."
+  },
+  "adapter_contract": {
+    "call": "result = engine_adapter(case.operation, case.input)",
+    "test_parametrization": "For each case independently reset synthetic book/state. Compare expected recursively; no network calls. Test cases describe required behavior, not existing function names. Implement operation adapter alongside production feature, avoid reusing these scratch oracles as production implementation.",
+    "mvp_exceptions": "extended_solver cases execute when advanced root diagnostic stage enabled; until then require status=unresolved with reason=nonconventional_cashflows and no scalar rate, not silently pass case."
+  },
+  "case_required_fields": [
+    "id",
+    "operation",
+    "description",
+    "input",
+    "expected",
+    "tolerance",
+    "rounding",
+    "rationale",
+    "verification",
+    "stage"
+  ],
+  "verification_summary": {
+    "math_oracle_cases": 71,
+    "contract_cases": 22,
+    "application_tests_executed": false,
+    "meaning": "Arithmetic expected values checked independently with Fraction, integers, closed forms or alternate bisection/recurrence. Contract scenarios are executable acceptance fixtures for future adapter; existing application was not changed or tested against them.",
+    "extra_checks": [
+      "quadratic two roots",
+      "double root discriminant",
+      "Gregorian leap dates",
+      "annual vs monthly rate check"
+    ]
+  },
+  "cases": [
+    {
+      "id": "NW001",
+      "operation": "net_worth",
+      "description": "Обычный чистый капитал",
+      "input": {
+        "assets": [
+          "10000",
+          "20000",
+          "120000"
+        ],
+        "liabilities": [
+          "40000"
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "assets": "150000",
+        "liabilities": "40000",
+        "net_worth": "110000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "A−L=150000−40000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целочисленное сложение и вычитание, независимо от Decimal движка.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW002",
+      "operation": "net_worth",
+      "description": "Подтверждённые пустые списки",
+      "input": {
+        "assets": [],
+        "liabilities": [],
+        "complete": true
+      },
+      "expected": {
+        "status": "ok",
+        "assets": "0",
+        "liabilities": "0",
+        "net_worth": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Пустое полное множество имеет сумму0.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Тождество пустой суммы.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW003",
+      "operation": "net_worth",
+      "description": "Отрицательный капитал",
+      "input": {
+        "assets": [
+          "100"
+        ],
+        "liabilities": [
+          "200"
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "net_worth": "-100"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Отрицательный NW не обрезается до0.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целые числа.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW004",
+      "operation": "net_worth",
+      "description": "Неизвестная оценка не ноль",
+      "input": {
+        "assets": [
+          "1000",
+          null
+        ],
+        "liabilities": [
+          "200"
+        ],
+        "complete": false
+      },
+      "expected": {
+        "status": "incomplete",
+        "net_worth": null,
+        "known_net_subtotal": "800"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1000−200 известно, полный NW неизвестен.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Известная subtotal проверена отдельно.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW005",
+      "operation": "relative_change",
+      "description": "Рост положительного NW",
+      "input": {
+        "start": "100000",
+        "end": "112000"
+      },
+      "expected": {
+        "status": "ok",
+        "change": "12000",
+        "rate": "0.12"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "12000/100000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction ratio.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW006",
+      "operation": "relative_change",
+      "description": "Нулевой знаменатель",
+      "input": {
+        "start": "0",
+        "end": "100"
+      },
+      "expected": {
+        "status": "not_meaningful",
+        "rate": null,
+        "change": "100"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Процент не определён; абсолютное изменение100.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Разность целых.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW007",
+      "operation": "relative_change",
+      "description": "Отрицательная начальная база",
+      "input": {
+        "start": "-100",
+        "end": "-50"
+      },
+      "expected": {
+        "status": "not_meaningful",
+        "rate": null,
+        "change": "50"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Улучшение капитала50; процент не показывается.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Разность целых.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW008",
+      "operation": "net_worth_bridge",
+      "description": "Сверка причин изменения капитала",
+      "input": {
+        "start": "10000",
+        "active": "3000",
+        "passive": "100",
+        "expenses": "1500",
+        "capital_pnl": "200",
+        "fx": "-150",
+        "capital_transfers": "0",
+        "adjustments": "0"
+      },
+      "expected": {
+        "status": "ok",
+        "end": "11650",
+        "change": "1650"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "10000+3000+100−1500+200−150.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целочисленный мост.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NW009",
+      "operation": "market_replacement",
+      "description": "Рыночная оценка заменяет стоимость",
+      "input": {
+        "cash": "995",
+        "security_book_cost": "1005",
+        "security_market_value": "1100"
+      },
+      "expected": {
+        "status": "ok",
+        "net_worth": "2095"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Не 3100: себестоимость не отдельный актив.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "995+1100.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX001",
+      "operation": "fx_value",
+      "description": "Прямая котировка",
+      "input": {
+        "amount": "1000",
+        "currency": "EUR",
+        "base": "USD",
+        "base_per_currency": "1.1"
+      },
+      "expected": {
+        "status": "ok",
+        "value": "1100"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1000×1.1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction multiplication.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX002",
+      "operation": "fx_normalize",
+      "description": "Котировка на10 единиц",
+      "input": {
+        "rate": "5",
+        "nominal": "10",
+        "currency": "VND",
+        "quote": "UZS"
+      },
+      "expected": {
+        "status": "ok",
+        "quote_per_unit": "0.5"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Синтетическая котировка5 UZS за10 VND нормализуется /10.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction division.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX003",
+      "operation": "fx_cross",
+      "description": "Кросс через одну и ту же UZS-сводку",
+      "input": {
+        "uzs_per_usd": "12000",
+        "uzs_per_eur": "13200",
+        "same_snapshot": true
+      },
+      "expected": {
+        "status": "ok",
+        "usd_per_eur": "1.1"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "13200/12000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction ratio.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX004",
+      "operation": "fx_value",
+      "description": "Нет курса",
+      "input": {
+        "amount": "1000",
+        "currency": "UZS",
+        "base": "USD",
+        "base_per_currency": null
+      },
+      "expected": {
+        "status": "incomplete",
+        "reason": "missing_fx",
+        "value": null
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "USD=1 нельзя подставлять для другой валюты.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX005",
+      "operation": "fx_select",
+      "description": "Нельзя брать будущий курс",
+      "input": {
+        "valuation_date": "2025-01-04",
+        "known_at": "2025-01-04T23:59:59Z",
+        "max_age_days": 4,
+        "quotes": [
+          {
+            "id": "q1",
+            "effective_date": "2025-01-03",
+            "recorded_at": "2025-01-03T20:00:00Z",
+            "rate": "1.1"
+          },
+          {
+            "id": "q2",
+            "effective_date": "2025-01-06",
+            "recorded_at": "2025-01-06T20:00:00Z",
+            "rate": "1.2"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "selected_quote_id": "q1",
+        "rate": "1.1",
+        "age_days": 1
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Выходной переносит последний известный курс; q2 из будущего запрещён.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX006",
+      "operation": "fx_select",
+      "description": "Устаревший курс сохраняет предупреждение",
+      "input": {
+        "valuation_date": "2025-01-20",
+        "max_age_days": 4,
+        "quotes": [
+          {
+            "id": "q1",
+            "effective_date": "2025-01-03",
+            "rate": "1.1"
+          }
+        ]
+      },
+      "expected": {
+        "status": "stale",
+        "selected_quote_id": "q1",
+        "rate": "1.1",
+        "age_days": 17
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Не объявлять устаревшую справочную оценку свежей.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX007",
+      "operation": "fx_attribution",
+      "description": "Цена и FX имеют cross effect",
+      "input": {
+        "quantity": "10",
+        "price0": "100",
+        "price1": "110",
+        "fx0": "1.1",
+        "fx1": "1"
+      },
+      "expected": {
+        "status": "ok",
+        "price_effect": "110",
+        "fx_effect": "-100",
+        "interaction": "-10",
+        "total": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "110−100−10=0; исходная и конечная стоимости1100.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Точное раскрытие произведения Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX008",
+      "operation": "return_fx",
+      "description": "Мультипликативное изменение",
+      "input": {
+        "local_return": "0.10",
+        "fx_return": "-0.20"
+      },
+      "expected": {
+        "status": "ok",
+        "base_return": "-0.12",
+        "interaction": "-0.02"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "(1.1×0.8)−1=−12%.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction product.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "FX009",
+      "operation": "base_currency_identity",
+      "description": "Та же валюта отчётности",
+      "input": {
+        "amount": "123.45",
+        "currency": "USD",
+        "base": "USD",
+        "quotes": []
+      },
+      "expected": {
+        "status": "ok",
+        "value": "123.45",
+        "rate": "1"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Единица допустима только identity conversion.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Identity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC001",
+      "operation": "own_transfer",
+      "description": "Свои счета без комиссии",
+      "input": {
+        "source_before": "1000",
+        "destination_before": "200",
+        "transfer": "300",
+        "fee": "0"
+      },
+      "expected": {
+        "status": "ok",
+        "source_after": "700",
+        "destination_after": "500",
+        "income": "0",
+        "expense": "0",
+        "net_worth_change": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Реальная сумма активов1200 сохраняется.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целочисленная сверка двух счетов.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC002",
+      "operation": "own_transfer",
+      "description": "Перевод с комиссией",
+      "input": {
+        "source_before": "1000",
+        "destination_before": "200",
+        "transfer": "300",
+        "fee": "2"
+      },
+      "expected": {
+        "status": "ok",
+        "source_after": "698",
+        "destination_after": "500",
+        "income": "0",
+        "expense": "2",
+        "net_worth_change": "-2"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Только fee уменьшает NW.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целочисленная сверка.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC003",
+      "operation": "loan_drawdown",
+      "description": "Кредит не доход",
+      "input": {
+        "cash_before": "100",
+        "principal_before": "0",
+        "drawdown": "10000"
+      },
+      "expected": {
+        "status": "ok",
+        "cash_after": "10100",
+        "principal_after": "10000",
+        "income": "0",
+        "net_worth_change": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Актив и обязательство возрастают одинаково.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Accounting identity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC004",
+      "operation": "journal_validation",
+      "description": "Событие должно балансироваться по валюте",
+      "input": {
+        "lines": [
+          {
+            "currency": "USD",
+            "signed_minor": "-10000"
+          },
+          {
+            "currency": "EUR",
+            "signed_minor": "10000"
+          }
+        ]
+      },
+      "expected": {
+        "status": "invalid_input",
+        "reason": "unbalanced_currency",
+        "postings_created": 0
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Глобальный ноль разных валют не значит баланс.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC005",
+      "operation": "refund",
+      "description": "Возврат уменьшает расход",
+      "input": {
+        "original_expense": "100",
+        "refund": "40"
+      },
+      "expected": {
+        "status": "ok",
+        "net_expense": "60",
+        "earned_income": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Возврат своей суммы не заработок.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целые числа.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC006",
+      "operation": "payroll",
+      "description": "Gross/net сверка",
+      "input": {
+        "gross": "5000",
+        "withheld_tax": "500"
+      },
+      "expected": {
+        "status": "ok",
+        "cash_received": "4500",
+        "income": "5000",
+        "tax_expense": "500",
+        "net_worth_change": "4500"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "5000 дохода−500 налога=4500 cash.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целые числа.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC007",
+      "operation": "income",
+      "description": "Классификация поступлений",
+      "input": {
+        "salary": "4000",
+        "passive": "200",
+        "other_income": "100",
+        "own_transfer": "500",
+        "loan": "1000",
+        "sale_proceeds": "2000"
+      },
+      "expected": {
+        "status": "ok",
+        "total_income": "4300"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Перевод, кредит и вся продажная выручка исключены.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Сумма экономических income категорий.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC008",
+      "operation": "cash_flow",
+      "description": "Денежный пул и классы потоков",
+      "input": {
+        "operating_in": "4000",
+        "operating_out": "2500",
+        "asset_purchase": "1000",
+        "loan_draw": "500"
+      },
+      "expected": {
+        "status": "ok",
+        "cfo": "1500",
+        "cfi": "-1000",
+        "cff": "500",
+        "cash_flow": "1000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1500−1000+500.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Сверка cash classes.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "ACC009",
+      "operation": "free_cash_flow",
+      "description": "Свободный остаток",
+      "input": {
+        "cfo": "1500",
+        "mandatory_principal": "400",
+        "required_capex": "100"
+      },
+      "expected": {
+        "status": "ok",
+        "fcf": "1000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Проценты уже в CFO, повторно не вычитать.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целые числа.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TRD001",
+      "operation": "buy_position",
+      "description": "Покупка с fee",
+      "input": {
+        "cash_before": "2000",
+        "quantity": "10",
+        "price": "100",
+        "buy_fee": "5",
+        "market_price": "100"
+      },
+      "expected": {
+        "status": "ok",
+        "cash_after": "995",
+        "lot_basis": "1005",
+        "market_value": "1000",
+        "net_worth": "1995",
+        "unrealized": "-5"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Цена покупки не расход на потребление; fee влияет на net market NW.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Независимый баланс cash+market.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TRD002",
+      "operation": "trade_roundtrip",
+      "description": "Полная покупка и продажа",
+      "input": {
+        "quantity": "10",
+        "buy_price": "100",
+        "buy_fee": "5",
+        "sell_price": "110",
+        "sell_fee": "5"
+      },
+      "expected": {
+        "status": "ok",
+        "realized": "90",
+        "net_sale": "1095",
+        "basis": "1005"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1100−5−(1000+5)=90.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целые числа.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TRD003",
+      "operation": "fifo_disposal",
+      "description": "Продажа двух FIFO-лотов частично",
+      "input": {
+        "lots": [
+          {
+            "qty": "10",
+            "total_basis": "1000"
+          },
+          {
+            "qty": "10",
+            "total_basis": "1200"
+          }
+        ],
+        "sell_qty": "15",
+        "sell_price": "130",
+        "sell_fee": "0"
+      },
+      "expected": {
+        "status": "ok",
+        "disposed_basis": "1600",
+        "realized": "350",
+        "remaining_qty": "5",
+        "remaining_basis": "600"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Проданы10×100+5×120; выручка1950.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Рациональная стоимость частичного лота.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TRD004",
+      "operation": "unrealized",
+      "description": "Текущая рыночная прибыль",
+      "input": {
+        "market_value": "1100",
+        "remaining_basis": "1005"
+      },
+      "expected": {
+        "status": "ok",
+        "unrealized": "95"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1100−1005.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целые числа.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TRD005",
+      "operation": "stock_split",
+      "description": "Дробление2:1 не доход",
+      "input": {
+        "qty_before": "10",
+        "basis_before": "1000",
+        "split_new": "2",
+        "split_old": "1"
+      },
+      "expected": {
+        "status": "ok",
+        "qty_after": "20",
+        "basis_after": "1000",
+        "unit_basis": "50",
+        "income": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Количество удваивается, cost сохраняется.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction split identity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TRD006",
+      "operation": "bond_coupon",
+      "description": "Купленный НКД не новый доход",
+      "input": {
+        "coupon_received": "50",
+        "purchased_accrued_interest": "20"
+      },
+      "expected": {
+        "status": "ok",
+        "earned_coupon": "30",
+        "receivable_recovered": "20",
+        "cash_received": "50"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Купон50 включает возврат купленного НКД20.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Разделение суммы.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP001",
+      "operation": "simple_interest",
+      "description": "ACT/365F,2 дня",
+      "input": {
+        "principal": "10000",
+        "annual_rate": "0.12",
+        "start": "2025-01-01",
+        "end_exclusive": "2025-01-03",
+        "day_count": "ACT/365F"
+      },
+      "expected": {
+        "status": "ok",
+        "unrounded_interest": "6.5753424657534246575",
+        "settled_interest": "6.58",
+        "days": 2
+      },
+      "tolerance": {
+        "absolute": "0.000000000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN: quantize settled_interest to0.01 only once",
+      "rationale": "10000×0.12×2/365.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction exact day fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP002",
+      "operation": "simple_interest",
+      "description": "Високосный Actual/Actual",
+      "input": {
+        "principal": "10000",
+        "annual_rate": "0.12",
+        "start": "2024-02-28",
+        "end_exclusive": "2024-03-01",
+        "day_count": "ACT/ACT_ISDA"
+      },
+      "expected": {
+        "status": "ok",
+        "unrounded_interest": "6.5573770491803278689",
+        "settled_interest": "6.56",
+        "days": 2
+      },
+      "tolerance": {
+        "absolute": "0.000000000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:0.01 at settlement",
+      "rationale": "2/366, не1/365.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction plus Gregorian dates.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP003",
+      "operation": "simple_interest",
+      "description": "Граница двух лет",
+      "input": {
+        "principal": "10000",
+        "annual_rate": "0.12",
+        "start": "2023-12-31",
+        "end_exclusive": "2024-01-02",
+        "day_count": "ACT/ACT_ISDA"
+      },
+      "expected": {
+        "status": "ok",
+        "unrounded_interest": "6.5663597574668762632",
+        "settled_interest": "6.57",
+        "days": 2
+      },
+      "tolerance": {
+        "absolute": "0.000000000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:0.01 at settlement",
+      "rationale": "1200×(1/365+1/366).",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction per-year split.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP004",
+      "operation": "simple_interest",
+      "description": "Банковская база360",
+      "input": {
+        "principal": "10000",
+        "annual_rate": "0.12",
+        "start": "2025-01-01",
+        "end_exclusive": "2025-01-31",
+        "day_count": "ACT/360"
+      },
+      "expected": {
+        "status": "ok",
+        "unrounded_interest": "100",
+        "settled_interest": "100",
+        "days": 30
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "10000×0.12×30/360.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP005",
+      "operation": "capitalize_interest",
+      "description": "Начисление и капитализация один раз",
+      "input": {
+        "principal_before": "10000",
+        "accrued_interest": "100",
+        "income_already_recognized": true
+      },
+      "expected": {
+        "status": "ok",
+        "principal_after": "10100",
+        "receivable_after": "0",
+        "additional_income": "0",
+        "cash_distributed": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Receivable переносится в principal.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Перестановка состава активов.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP006",
+      "operation": "pay_interest",
+      "description": "Выплата начисленного процента",
+      "input": {
+        "receivable_before": "100",
+        "cash_before": "0",
+        "payment": "100",
+        "income_already_recognized": true
+      },
+      "expected": {
+        "status": "ok",
+        "receivable_after": "0",
+        "cash_after": "100",
+        "additional_income": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Cash заменяет receivable; income не возникает повторно.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Перестановка активов.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP007",
+      "operation": "simple_interest",
+      "description": "Нулевой период",
+      "input": {
+        "principal": "10000",
+        "annual_rate": "0.12",
+        "start": "2025-01-01",
+        "end_exclusive": "2025-01-01",
+        "day_count": "ACT/365F"
+      },
+      "expected": {
+        "status": "ok",
+        "unrounded_interest": "0",
+        "days": 0
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Полуинтервал пуст.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Нулевая длительность.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEP008",
+      "operation": "simple_interest",
+      "description": "Отрицательная длительность",
+      "input": {
+        "principal": "10000",
+        "annual_rate": "0.12",
+        "start": "2025-01-02",
+        "end_exclusive": "2025-01-01",
+        "day_count": "ACT/365F"
+      },
+      "expected": {
+        "status": "invalid_input",
+        "reason": "end_before_start"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Не возвращать отрицательные проценты из ошибочных дат.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEBT001",
+      "operation": "loan_payment",
+      "description": "Principal и interest отдельно",
+      "input": {
+        "principal_before": "10000",
+        "principal_paid": "900",
+        "interest_paid": "100",
+        "interest_previously_accrued": false
+      },
+      "expected": {
+        "status": "ok",
+        "principal_after": "9100",
+        "cash_out": "1000",
+        "expense": "100",
+        "net_worth_change": "-100"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Тело долга не расход.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Accounting identity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEBT002",
+      "operation": "loan_payment",
+      "description": "Оплата уже начисленного процента",
+      "input": {
+        "principal_before": "10000",
+        "principal_paid": "900",
+        "interest_paid": "100",
+        "interest_previously_accrued": true
+      },
+      "expected": {
+        "status": "ok",
+        "principal_after": "9100",
+        "cash_out": "1000",
+        "additional_expense": "0",
+        "net_worth_change_on_payment": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Расход уже уменьшил NW при accrual.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Accounting identity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEBT003",
+      "operation": "loan_effective_rate",
+      "description": "Комиссия в эффективной стоимости",
+      "input": {
+        "net_disbursed": "9900",
+        "repayment": "11000",
+        "days": 365
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.111111111111111111"
+      },
+      "tolerance": {
+        "absolute": "0.000000000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "11000/9900−1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction, one period.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEBT004",
+      "operation": "dti",
+      "description": "Знаменатель gross",
+      "input": {
+        "monthly_payments": "1200",
+        "gross_income": "6000",
+        "net_income": "4800"
+      },
+      "expected": {
+        "status": "ok",
+        "dti_gross": "0.2",
+        "burden_net": "0.25"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1200/6000 и1200/4800 разные.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction ratios.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEBT005",
+      "operation": "dti",
+      "description": "Неизвестный gross",
+      "input": {
+        "monthly_payments": "1200",
+        "gross_income": null,
+        "net_income": "4800"
+      },
+      "expected": {
+        "status": "incomplete",
+        "dti_gross": null,
+        "burden_net": "0.25"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Нельзя называть net ratio регуляторным DTI.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Известный net ratio.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RET001",
+      "operation": "roi",
+      "description": "ROI с выплатой",
+      "input": {
+        "initial_cost": "1000",
+        "net_sale": "1100",
+        "net_distributions": "50"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.15"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "150/1000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction ROI.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RET002",
+      "operation": "roi",
+      "description": "Отрицательная доходность",
+      "input": {
+        "initial_cost": "1000",
+        "net_sale": "800",
+        "net_distributions": "0"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "-0.2"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Убыток200/1000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction ROI.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RET003",
+      "operation": "cagr",
+      "description": "Два года по365 дней",
+      "input": {
+        "initial": "10000",
+        "terminal": "12100",
+        "days": 730
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.1"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1.1²=1.21.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Алгебраический квадрат.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "XIRR001",
+      "operation": "xirr",
+      "description": "Один обычный год",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-1000"
+          },
+          {
+            "date": "2026-01-01",
+            "amount": "1100"
+          }
+        ],
+        "day_count": "ACT/365F"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.1"
+      },
+      "tolerance": {
+        "absolute": "0.000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Closed form1100/1000−1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Bisection250 итераций против аналитического отношения1.1.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "XIRR002",
+      "operation": "xirr",
+      "description": "Високосный год ACT/365F",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2024-01-01",
+            "amount": "-1000"
+          },
+          {
+            "date": "2025-01-01",
+            "amount": "1100"
+          }
+        ],
+        "day_count": "ACT/365F"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.0997135859341412412872"
+      },
+      "tolerance": {
+        "absolute": "0.000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "(1.1)^(365/366)−1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Bisection против closed-form fractional power.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "XIRR003",
+      "operation": "xirr",
+      "description": "Два вклада",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-1000"
+          },
+          {
+            "date": "2026-01-01",
+            "amount": "-500"
+          },
+          {
+            "date": "2027-01-01",
+            "amount": "1760"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.1"
+      },
+      "tolerance": {
+        "absolute": "0.000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1000×1.1²+500×1.1=1760.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Bisection против явной алгебраической накопленной стоимости.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "XIRR004",
+      "operation": "xirr",
+      "description": "Потоки одного знака",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-1000"
+          },
+          {
+            "date": "2026-01-01",
+            "amount": "-100"
+          }
+        ]
+      },
+      "expected": {
+        "status": "not_applicable",
+        "reason": "no_sign_change",
+        "rate": null
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "При r>−1 все члены NPV отрицательны.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "XIRR005",
+      "operation": "xirr",
+      "description": "Несколько корней",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-100"
+          },
+          {
+            "date": "2026-01-01",
+            "amount": "230"
+          },
+          {
+            "date": "2027-01-01",
+            "amount": "-132"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ambiguous",
+        "reason": "multiple_roots",
+        "rate": null,
+        "candidate_rates": [
+          "0.1",
+          "0.2"
+        ]
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "После умножения на(1+r)² квадратное уравнение с x=1.1,1.2. MVP может возвращать unresolved/nonconventional_cashflows до расширенного solver.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "extended_solver"
+    },
+    {
+      "id": "XIRR006",
+      "operation": "xirr",
+      "description": "Касательный корень",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-100"
+          },
+          {
+            "date": "2026-01-01",
+            "amount": "220"
+          },
+          {
+            "date": "2027-01-01",
+            "amount": "-121"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.1",
+        "root_multiplicity": 2
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "−100(x−1.1)²; без sign change. Это обязательный тест расширенного solver, не MVP.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Аналитический дискриминант0 и корень1.1.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "extended_solver"
+    },
+    {
+      "id": "XIRR007",
+      "operation": "xirr",
+      "description": "Одна дата и компенсирующие потоки",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-100"
+          },
+          {
+            "date": "2025-01-01",
+            "amount": "100"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ambiguous",
+        "reason": "indeterminate",
+        "rate": null
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "NPV0 при любой ставке; доходность нельзя определить.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "XIRR008",
+      "operation": "xirr",
+      "description": "Потеря части вложения",
+      "input": {
+        "cashflows": [
+          {
+            "date": "2025-01-01",
+            "amount": "-1000"
+          },
+          {
+            "date": "2026-01-01",
+            "amount": "800"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "-0.2"
+      },
+      "tolerance": {
+        "absolute": "0.000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "800/1000−1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Bisection против однопериодного отношения.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TWR001",
+      "operation": "twr",
+      "description": "Взнос между ростами",
+      "input": {
+        "segments": [
+          {
+            "begin_after_flow": "100",
+            "end_before_flow": "110"
+          },
+          {
+            "begin_after_flow": "210",
+            "end_before_flow": "231"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.21"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1.1×1.1−1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction geometric linking.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TWR002",
+      "operation": "twr",
+      "description": "Компенсация +10% и−10% не ноль",
+      "input": {
+        "segments": [
+          {
+            "begin_after_flow": "100",
+            "end_before_flow": "110"
+          },
+          {
+            "begin_after_flow": "110",
+            "end_before_flow": "99"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "-0.01"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1.1×0.9−1=−1%.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction geometric linking.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TWR003",
+      "operation": "twr",
+      "description": "Нет оценки на внешнем потоке",
+      "input": {
+        "begin": "1000",
+        "end": "1650",
+        "contribution": "500",
+        "flow_valuation": null
+      },
+      "expected": {
+        "status": "incomplete",
+        "reason": "missing_flow_valuation",
+        "rate": null
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Точный TWR не выводится из двух NAV и суммы вклада.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "TWR004",
+      "operation": "modified_dietz",
+      "description": "Явно приблизительный метод",
+      "input": {
+        "begin": "1000",
+        "end": "1650",
+        "days": 30,
+        "cashflows": [
+          {
+            "amount": "500",
+            "elapsed_days": 15
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.12",
+        "method": "modified_dietz",
+        "estimated": true
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "(1650−1000−500)/(1000+0.5×500).",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction weighted denominator.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RET004",
+      "operation": "real_return",
+      "description": "Точная инфляционная поправка",
+      "input": {
+        "nominal": "0.10",
+        "inflation": "0.05"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.047619047619047619"
+      },
+      "tolerance": {
+        "absolute": "0.000000000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1.10/1.05−1.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction exact Fisher relation.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RET005",
+      "operation": "dividend_yield",
+      "description": "TTM dividend yield",
+      "input": {
+        "dividend_per_share": "4",
+        "price": "100",
+        "history_complete": true
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.04"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "4/100.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RET006",
+      "operation": "net_return",
+      "description": "Налог и комиссия, ещё не в NAV",
+      "input": {
+        "start": "1000",
+        "end": "1100",
+        "gross_dividend": "50",
+        "withheld_tax": "5",
+        "separate_fee": "10"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.135"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "135/1000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES001",
+      "operation": "savings_rate",
+      "description": "Положительные сбережения",
+      "input": {
+        "disposable_cash_income": "4000",
+        "consumption": "2500"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "0.375",
+        "amount": "1500"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "1500/4000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES002",
+      "operation": "savings_rate",
+      "description": "Отрицательные сбережения",
+      "input": {
+        "disposable_cash_income": "1000",
+        "consumption": "1200"
+      },
+      "expected": {
+        "status": "ok",
+        "rate": "-0.2",
+        "amount": "-200"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Расход выше дохода.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES003",
+      "operation": "savings_rate",
+      "description": "Нет дохода",
+      "input": {
+        "disposable_cash_income": "0",
+        "consumption": "100"
+      },
+      "expected": {
+        "status": "not_meaningful",
+        "rate": null,
+        "amount": "-100"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Сумма отрицательная, доля неопределена.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Известная разность.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES004",
+      "operation": "fi_target",
+      "description": "Норма4% как сценарное предположение",
+      "input": {
+        "annual_spend": "24000",
+        "external_income_outside_pool": "0",
+        "withdrawal_rate": "0.04"
+      },
+      "expected": {
+        "status": "ok",
+        "target": "600000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "24000/0.04. Не гарантия.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES005",
+      "operation": "fi_target",
+      "description": "Часть расходов покрывает внешний доход",
+      "input": {
+        "annual_spend": "24000",
+        "external_income_outside_pool": "6000",
+        "withdrawal_rate": "0.04"
+      },
+      "expected": {
+        "status": "ok",
+        "target": "450000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "18000/0.04. Доход не должен происходить из уже учтённого pool.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES006",
+      "operation": "fi_target",
+      "description": "Ставка изъятия0 недопустима",
+      "input": {
+        "annual_spend": "24000",
+        "external_income_outside_pool": "0",
+        "withdrawal_rate": "0"
+      },
+      "expected": {
+        "status": "invalid_input",
+        "reason": "nonpositive_withdrawal_rate",
+        "target": null
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Не бесконечность и не цель0.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES007",
+      "operation": "emergency_coverage",
+      "description": "Подушка в месяцах",
+      "input": {
+        "reserve": "12000",
+        "monthly_essentials": "3000"
+      },
+      "expected": {
+        "status": "ok",
+        "months": "4"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "12000/3000.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES008",
+      "operation": "emergency_coverage",
+      "description": "Нулевая база расходов",
+      "input": {
+        "reserve": "12000",
+        "monthly_essentials": "0"
+      },
+      "expected": {
+        "status": "not_applicable",
+        "reason": "no_expense_baseline",
+        "months": null
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Нет оснований объявить бесконечную безопасность.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "RES009",
+      "operation": "concentration",
+      "description": "HHI двух экспозиций",
+      "input": {
+        "amounts": [
+          "60000",
+          "40000"
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "hhi": "0.52",
+        "top1": "0.6",
+        "effective_n": "1.923076923076923077"
+      },
+      "tolerance": {
+        "absolute": "0.000000000000000001",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "0.6²+0.4²=0.52;1/0.52.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "SIM001",
+      "operation": "future_value",
+      "description": "Ежемесячные взносы в конце месяца",
+      "input": {
+        "initial": "10000",
+        "monthly_contribution": "1000",
+        "annual_effective": "0.12",
+        "months": 12,
+        "timing": "end"
+      },
+      "expected": {
+        "status": "ok",
+        "future_value": "23846.50"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN: final0.01; intermediate not rounded",
+      "rationale": "Closed-form аннуитет23846.49790835.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Независимая12-шаговая рекурсия против closed-form аннуитета.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "SIM002",
+      "operation": "future_value",
+      "description": "Нулевая доходность",
+      "input": {
+        "initial": "0",
+        "monthly_contribution": "200",
+        "annual_effective": "0",
+        "months": 24,
+        "timing": "end"
+      },
+      "expected": {
+        "status": "ok",
+        "future_value": "4800"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "0+200×24.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Целочисленное сложение.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "SIM003",
+      "operation": "compound_interest",
+      "description": "Номинальные12%, ежемесячно",
+      "input": {
+        "initial": "10000",
+        "annual_nominal": "0.12",
+        "periods_per_year": 12,
+        "years": 1
+      },
+      "expected": {
+        "status": "ok",
+        "future_value": "11268.25",
+        "effective_rate": "0.126825030131969720661201"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:future_value0.01; rate unrounded",
+      "rationale": "10000×1.01^12; эффективная ставка не12%.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction binomial power.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NUM001",
+      "operation": "round_money",
+      "description": "Половина до чётной копейки",
+      "input": {
+        "value": "1.005",
+        "currency_exponent": 2,
+        "mode": "HALF_EVEN"
+      },
+      "expected": {
+        "status": "ok",
+        "value": "1.00"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:0.01",
+      "rationale": "При ровной половине сотая0 чётная.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Алгебраическая tie parity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NUM002",
+      "operation": "round_money",
+      "description": "Следующая половина вверх до чётной",
+      "input": {
+        "value": "1.015",
+        "currency_exponent": 2,
+        "mode": "HALF_EVEN"
+      },
+      "expected": {
+        "status": "ok",
+        "value": "1.02"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:0.01",
+      "rationale": "Сотая1 нечётная, выбирается2.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Алгебраическая tie parity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NUM003",
+      "operation": "round_money",
+      "description": "Отрицательная половина",
+      "input": {
+        "value": "-1.005",
+        "currency_exponent": 2,
+        "mode": "HALF_EVEN"
+      },
+      "expected": {
+        "status": "ok",
+        "value": "-1.00"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:0.01",
+      "rationale": "ROUND_HALF_EVEN симметричен.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Tie parity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NUM004",
+      "operation": "round_money",
+      "description": "VND exponent0",
+      "input": {
+        "value": "1000.5",
+        "currency_exponent": 0,
+        "mode": "HALF_EVEN"
+      },
+      "expected": {
+        "status": "ok",
+        "value": "1000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "HALF_EVEN:1",
+      "rationale": "VND settlement без дробных minor units в выбранном ISO формате.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Tie parity.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NUM005",
+      "operation": "money_minor_validate",
+      "description": "int64 overflow",
+      "input": {
+        "minor_units": "9223372036854775808"
+      },
+      "expected": {
+        "status": "invalid_input",
+        "reason": "int64_overflow"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Больше signed int64 max.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "NUM006",
+      "operation": "money_api",
+      "description": "Точность выше JS safe integer",
+      "input": {
+        "amount_minor": "9007199254740993"
+      },
+      "expected": {
+        "status": "ok",
+        "amount_minor": "9007199254740993",
+        "json_type": "string"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Сериализация decimal string не Number.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DATE001",
+      "operation": "period_membership",
+      "description": "Начало месяца включено, следующее исключено",
+      "input": {
+        "start": "2025-01-01",
+        "end_exclusive": "2025-02-01",
+        "events": [
+          {
+            "id": "e1",
+            "date": "2024-12-31"
+          },
+          {
+            "id": "e2",
+            "date": "2025-01-01"
+          },
+          {
+            "id": "e3",
+            "date": "2025-01-31"
+          },
+          {
+            "id": "e4",
+            "date": "2025-02-01"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "included_ids": [
+          "e2",
+          "e3"
+        ]
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Полуоткрытый интервал не дублирует события между месяцами.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "IMP001",
+      "operation": "idempotent_import",
+      "description": "Повтор тех же source IDs",
+      "input": {
+        "first_batch": [
+          {
+            "source_id": "bank-001",
+            "amount": "100"
+          }
+        ],
+        "repeat_batch": [
+          {
+            "source_id": "bank-001",
+            "amount": "100"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "first_events": 1,
+        "repeat_new_events": 0,
+        "total_events": 1
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Повторный импорт не удваивает баланс.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "IMP002",
+      "operation": "duplicate_review",
+      "description": "Две одинаковые покупки без source ID",
+      "input": {
+        "rows": [
+          {
+            "date": "2025-01-01",
+            "amount": "10",
+            "merchant": "Cafe"
+          },
+          {
+            "date": "2025-01-01",
+            "amount": "10",
+            "merchant": "Cafe"
+          }
+        ],
+        "source_ids_available": false
+      },
+      "expected": {
+        "status": "needs_review",
+        "candidate_duplicates": 2,
+        "auto_deleted_rows": 0
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Совпадение даты/суммы не доказывает дубликат.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "IMP003",
+      "operation": "import_undo",
+      "description": "Отмена создаёт reversals",
+      "input": {
+        "import_event_ids": [
+          "i1",
+          "i2"
+        ],
+        "dependent_later_events": []
+      },
+      "expected": {
+        "status": "ok",
+        "reversal_events": 2,
+        "original_events_retained": 2,
+        "net_effect_after_undo": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Сохраняется история, изменения нейтрализованы.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "IMP004",
+      "operation": "import_undo",
+      "description": "Зависимая продажа блокирует простой undo покупки",
+      "input": {
+        "import_event_ids": [
+          "buy1"
+        ],
+        "dependent_later_events": [
+          "sell1"
+        ]
+      },
+      "expected": {
+        "status": "blocked",
+        "reason": "dependent_events",
+        "reversal_events": 0
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Нельзя отменить basis под последующей продажей.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "HIST001",
+      "operation": "as_known_valuation",
+      "description": "Поздняя корректировка не меняет as-known отчёт",
+      "input": {
+        "as_of": "2025-01-31",
+        "known_at": "2025-02-01T00:00:00Z",
+        "observations": [
+          {
+            "id": "v1",
+            "as_of": "2025-01-31",
+            "recorded_at": "2025-01-31T23:00:00Z",
+            "value": "100"
+          },
+          {
+            "id": "v2",
+            "as_of": "2025-01-31",
+            "recorded_at": "2025-02-03T00:00:00Z",
+            "value": "105"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "selected_id": "v1",
+        "value": "100"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Второй источник ещё не был известен.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактная логика; проверка в приложении ещё не выполнена.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "DEBT006",
+      "operation": "loan_rate_reset",
+      "description": "Изменение ставки после шестого платежа",
+      "input": {
+        "principal": "10000",
+        "periods": 12,
+        "periods_per_year": 12,
+        "initial_annual_nominal": "0.12",
+        "reset_period": 7,
+        "reset_annual_nominal": "0.14",
+        "upfront_fee": "100",
+        "currency_exponent": 2
+      },
+      "expected": {
+        "status": "ok",
+        "balance_before_reset": "5149.20",
+        "initial_payment": "888.49",
+        "reset_payment": "893.58",
+        "final_payment": "893.58",
+        "total_payments": "10692.42",
+        "total_interest": "692.42",
+        "total_including_fee": "10792.42",
+        "ending_balance": "0"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "ROUND_HALF_EVEN_EACH_PERIOD",
+      "rationale": "Равные месяцы, rate=j_nom/12; после6 платежей пересчитать аннуитет, срок не менять; fee отдельно от principal.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Fraction/PV-сумма и точное рациональное округление, отдельно от Decimal-аннуитета.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "HIST002",
+      "operation": "select_effective_versions",
+      "description": "Поздняя правка января сохраняет мартовские условия",
+      "input": {
+        "versions": [
+          {
+            "id": "v1",
+            "entity_id": "h1",
+            "effective_from": "2025-01-01",
+            "recorded_at": "2025-01-01T00:00:00Z",
+            "revision": 1,
+            "supersedes_id": null
+          },
+          {
+            "id": "v2",
+            "entity_id": "h1",
+            "effective_from": "2025-03-01",
+            "recorded_at": "2025-03-01T00:00:00Z",
+            "revision": 2,
+            "supersedes_id": null
+          },
+          {
+            "id": "v3",
+            "entity_id": "h1",
+            "effective_from": "2025-01-01",
+            "recorded_at": "2025-04-10T00:00:00Z",
+            "revision": 3,
+            "supersedes_id": "v1"
+          }
+        ],
+        "queries": [
+          {
+            "as_of": "2025-02-01",
+            "known_at": "2025-04-01T00:00:00Z"
+          },
+          {
+            "as_of": "2025-02-01",
+            "known_at": "2025-04-11T00:00:00Z"
+          },
+          {
+            "as_of": "2025-04-01",
+            "known_at": "2025-04-11T00:00:00Z"
+          }
+        ]
+      },
+      "expected": {
+        "status": "ok",
+        "selected_version_ids": [
+          "v1",
+          "v3",
+          "v2"
+        ]
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "known_at фильтруется до выбора revision на каждой effective_from; затем берётся ближайшая прошедшая граница.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактные требования будущему адаптеру; приложение не исполнялось.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "HIST003",
+      "operation": "ownership_valuation",
+      "description": "Применение доли к полной стоимости ровно один раз",
+      "input": {
+        "full_object_value": "100000",
+        "past_selected_share": "0.5",
+        "current_selected_share": "0.75",
+        "valuation_basis": "full_object"
+      },
+      "expected": {
+        "status": "ok",
+        "past_owned_value": "50000",
+        "current_owned_value": "75000"
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "100000×0.5 и100000×0.75; выбор версии отдельно в HIST002. Snapshot доли не второй множитель.",
+      "verification": {
+        "kind": "arithmetic_oracle",
+        "method": "Независимое умножение рациональных дробей.",
+        "result": "passed_independent_math_check"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "IMP005",
+      "operation": "validate_nontraded_asset_import",
+      "description": "Неизвестные цена и дата покупки сохраняются как NULL",
+      "input": {
+        "asset_key": "unknown_property",
+        "asset_class": "property",
+        "name": "Синтетический объект",
+        "currency": "USD",
+        "tracking_start_date": "2025-01-01",
+        "basis_status": "unknown",
+        "acquisition_date": null,
+        "acquisition_cost": null,
+        "ownership_fraction": "0.5"
+      },
+      "expected": {
+        "status": "ok",
+        "basis_status": "unknown",
+        "acquisition_date": null,
+        "acquisition_cost": null,
+        "opened_on": "2025-01-01",
+        "financial_events_created": 0
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Метаданный шаблон не создаёт покупку/доход/opening balance; прибыль с покупки требует basis.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактные требования будущему адаптеру; приложение не исполнялось.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    },
+    {
+      "id": "IMP006",
+      "operation": "validate_account_import",
+      "description": "Дробная доля денежного счёта не игнорируется",
+      "input": {
+        "account_key": "joint_demo",
+        "name": "Синтетический общий счёт",
+        "account_type": "bank",
+        "currency": "USD",
+        "institution_key": "bank_demo",
+        "ownership_fraction": "0.5"
+      },
+      "expected": {
+        "status": "invalid_input",
+        "reason": "unsupported_account_ownership_fraction",
+        "accounts_created": 0,
+        "financial_events_created": 0
+      },
+      "tolerance": {
+        "absolute": "0",
+        "relative": "0",
+        "applies_to": "decimal numeric result fields; statuses/null/integers compare exactly"
+      },
+      "rounding": "NONE",
+      "rationale": "Данный шаблон требует нормализации общей суммы в долю владельца отдельным явным действием.",
+      "verification": {
+        "kind": "contract_assertion",
+        "method": "Контрактные требования будущему адаптеру; приложение не исполнялось.",
+        "result": "specification_assertion_only"
+      },
+      "stage": "core"
+    }
+  ]
+}

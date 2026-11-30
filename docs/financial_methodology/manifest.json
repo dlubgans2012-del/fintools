@@ -1,0 +1,118 @@
+{
+  "package": "Capital Atlas Financial Methodology",
+  "version": "CA-FM-1.1",
+  "research_date": "2026-11-30",
+  "audit_date": "2026-12-01",
+  "files": [
+    {
+      "path": "docs/00_executive_summary.md",
+      "bytes": 19328,
+      "sha256": "aa7028d79c7d6c43c87dfdf1261af6767623735e760198fdc5e62d90be32522a"
+    },
+    {
+      "path": "docs/01_product_research.md",
+      "bytes": 68521,
+      "sha256": "b5936aed8988a0aeeae79344e967db38301b25e01843d60dea65e2882f48a9a3"
+    },
+    {
+      "path": "docs/02_accounting_methodology.md",
+      "bytes": 23499,
+      "sha256": "a1b9f996c5076b11acc30f7cf7d91a23b35fb96f1db4119e9db4d14585c0ce1e"
+    },
+    {
+      "path": "docs/03_financial_metrics.md",
+      "bytes": 81304,
+      "sha256": "454ce9f2c38b6cec09fca4871fa1930df0134f3d122e3c3911a4f7b57bc18911"
+    },
+    {
+      "path": "docs/04_multicurrency_methodology.md",
+      "bytes": 41615,
+      "sha256": "50f712c9398b12174757fefc1e29817dd219250fa5afe123a5df528803c521cf"
+    },
+    {
+      "path": "docs/05_assets_and_liabilities.md",
+      "bytes": 65077,
+      "sha256": "0ebbe4990b838d97ae58159a500bfc31ace115c65da51aec1f1b531bb0ce1c7b"
+    },
+    {
+      "path": "docs/06_data_model.md",
+      "bytes": 59295,
+      "sha256": "7026e0c924b061c98b220731d2ab49e4c25596ea93a23b0cc09206f7f46ee638"
+    },
+    {
+      "path": "docs/07_er_diagram.md",
+      "bytes": 8561,
+      "sha256": "0add28e7b610f0682801a04a8a0763dc6628d5f59aff5e9e11e2f76e130e2244"
+    },
+    {
+      "path": "docs/08_risk_methodology.md",
+      "bytes": 32508,
+      "sha256": "ef6e848839a17cf90d0e3373d67869b129eed8f92ec7c04ab400616a79e07981"
+    },
+    {
+      "path": "docs/09_financial_simulators.md",
+      "bytes": 46646,
+      "sha256": "7dd1472d54de48404201de190d5b9b1274c7ade8cbfde7c563ccf347150563b6"
+    },
+    {
+      "path": "docs/10_ai_advisor_methodology.md",
+      "bytes": 37699,
+      "sha256": "f40f0a0a70a931cfb08c020fc077f3fb34d1f034ab8d45d6527acbebbb7d47b4"
+    },
+    {
+      "path": "docs/11_import_requirements.md",
+      "bytes": 43534,
+      "sha256": "cc7a25472196828e7c523cf4ab222277033adece74e9f78f238aed2499de496a"
+    },
+    {
+      "path": "docs/12_security_requirements.md",
+      "bytes": 38405,
+      "sha256": "ac231963301bddeb2e3a444bb9ce4eac32f2cba44355a46a4a47cf0b2f994ed9"
+    },
+    {
+      "path": "docs/13_financial_test_cases.json",
+      "bytes": 90768,
+      "sha256": "872f795e743f8f01a831d0401e0c56c92a794cc1e5c6514760c7f67429eaee6b"
+    },
+    {
+      "path": "docs/14_development_roadmap.md",
+      "bytes": 22330,
+      "sha256": "b30d4441a61529ef87b6b55fab39475bd5242ac8ef6cad107246a9e5634fee0d"
+    },
+    {
+      "path": "docs/15_open_questions.md",
+      "bytes": 15343,
+      "sha256": "9b8b7c64f92442713a036a279956cc8c4967c95a67ac70ddfa96f7d3bcbd5d91"
+    },
+    {
+      "path": "docs/16_sources.md",
+      "bytes": 54102,
+      "sha256": "f99c5ee71f7e7e774b81f09feb0bb6b05a0f8291381893d4b6bc89cbb95ca9be"
+    },
+    {
+      "path": "verification/original_task.md",
+      "bytes": 31798,
+      "sha256": "f21a41066afd258208a0926bd0032105a45cb4388a5a7e4b2b452f41ec341700"
+    },
+    {
+      "path": "verification/requirements_audit.md",
+      "bytes": 16848,
+      "sha256": "39981f9591c9fc66542ad09a9524c2f7d182563f7730a3e59f60b5017cf4ce67"
+    },
+    {
+      "path": "verification/validation_report.json",
+      "bytes": 2173,
+      "sha256": "41263c2f724385a5ea5ad46525eb9033874ff208a46ffd41fb987250a2e9fa5e"
+    },
+    {
+      "path": "verification/verify_expected_results.py",
+      "bytes": 13722,
+      "sha256": "c5f1c2fa5775e6961111167b62fe29c8fc7444b7fe8e49eb33c6085db088a0bd"
+    },
+    {
+      "path": "verification/verify_package.py",
+      "bytes": 3996,
+      "sha256": "d8ff1966fb88f3109251e17826a4f3673bff1f57b23330879d29b05a9215de59"
+    }
+  ]
+}

@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Request
 
+from backend.api.ledger_routes import router as ledger_router
 from backend.api.schemas import Dashboard, Period, Preferences, PreferencesUpdate
 from backend.services.dashboard import get_dashboard
 from backend.storage.preferences import (
@@ -9,6 +10,7 @@ from backend.storage.preferences import (
 )
 
 router = APIRouter(prefix="/api/v1")
+router.include_router(ledger_router)
 
 
 @router.get("/health")

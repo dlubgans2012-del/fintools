@@ -8,12 +8,12 @@ from alembic.autogenerate import compare_metadata
 from alembic.config import Config as AlembicConfig
 from alembic.migration import MigrationContext
 from alembic.util.exc import CommandError
-from sqlalchemy import URL, create_engine
+from sqlalchemy import URL, create_engine, event
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.config import ROOT, Config
-from backend.storage.preferences import metadata
+from backend.storage.ledger import MoneyIsBalanced, metadata
 
 
 class StorageSetupError(RuntimeError):
@@ -44,15 +44,24 @@ def make_engine(config: Config) -> Engine:
                 )
             if stat.S_IMODE(file.st_mode) != 0o600:
                 target.chmod(0o600)
-        return create_engine(URL.create("sqlite", database=str(target)))
+        engine = create_engine(URL.create("sqlite", database=str(target)))
+        event.listen(engine, "connect", configure_sqlite)
+        return engine
     except (OSError, ValueError):
         raise StorageSetupError(
             "Cannot open the settings database. Check the private data directory and its permissions."
         ) from None
 
 
+def configure_sqlite(connection, _record):
+    connection.execute("PRAGMA foreign_keys = ON")
+    connection.execute("PRAGMA recursive_triggers = ON")
+    connection.execute("PRAGMA busy_timeout = 10000")
+    connection.create_aggregate("money_is_balanced", 1, MoneyIsBalanced)
+
+
 @contextmanager
-def migration_connection(engine: Engine) -> Iterator[Connection]:
+def immediate_transaction(engine: Engine) -> Iterator[Connection]:
     with engine.begin() as connection:
         # sqlite3's legacy driver does not start a transaction before DDL.
         # An immediate transaction also serializes first launches using the same file.
@@ -65,7 +74,7 @@ def migrate(engine: Engine) -> None:
     location = str(ROOT / "backend" / "migrations").replace("%", "%%")
     config.set_main_option("script_location", location)
     try:
-        with migration_connection(engine) as connection:
+        with immediate_transaction(engine) as connection:
             config.attributes["connection"] = connection
             command.upgrade(config, "head")
             # User-owned tables outside the application schema are left alone.

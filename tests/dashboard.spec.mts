@@ -48,7 +48,7 @@ test('desktop navigation opens every module and supports direct reload', async (
   const nav = page.getByRole('navigation', { name: 'Основная навигация' });
   const modules = [
     ['Активы', '/assets'], ['Обязательства', '/liabilities'],
-    ['Доходы и расходы', '/cash-flow'], ['Инвестиции', '/investments'],
+    ['Счета', '/accounts'], ['Доходы и расходы', '/cash-flow'], ['Инвестиции', '/investments'],
     ['Пассивный доход', '/passive-income'], ['Финансовые цели', '/goals'],
     ['Риски', '/risks'], ['Финансовые калькуляторы', '/calculators'], ['ИИ-аналитик', '/ai-analyst'],
   ] as const;
@@ -59,7 +59,11 @@ test('desktop navigation opens every module and supports direct reload', async (
     await expect(link).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('main')).toBeFocused();
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Будущий модуль' })).toBeVisible();
+    if (path === '/accounts' || path === '/cash-flow') {
+      await expect(page.getByText('Тестовая финансовая книга')).toBeVisible();
+    } else {
+      await expect(page.getByRole('heading', { name: 'Будущий модуль' })).toBeVisible();
+    }
   }
   await nav.getByRole('link', { name: 'Настройки' }).click();
   await page.reload();

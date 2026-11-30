@@ -1,0 +1,108 @@
+{
+  "numeric": {
+    "fixture_count": 93,
+    "independent_numeric_cases_passed": 71,
+    "contract_cases_schema_checked_only": 22,
+    "extra_checks": [
+      "quadratic roots",
+      "Gregorian366-day year",
+      "monthly deposit taxes with rational rounding",
+      "loan schedule with rational rounding"
+    ],
+    "application_tested": false,
+    "python_version": "3.12.14"
+  },
+  "structure": {
+    "required_documents": 17,
+    "metric_cards_with_12_fields": 43,
+    "products": 10,
+    "asset_classes": 15,
+    "risk_categories": 13,
+    "simulators": 16,
+    "required_test_groups": 18,
+    "test_group_mapping": {
+      "net_worth": [
+        "NW001",
+        "NW004"
+      ],
+      "fx_revaluation": [
+        "FX007",
+        "FX008"
+      ],
+      "own_transfers": [
+        "ACC001",
+        "ACC002"
+      ],
+      "asset_purchase_sale": [
+        "TRD001",
+        "TRD002",
+        "TRD003"
+      ],
+      "interest_accrual": [
+        "DEP001"
+      ],
+      "capitalization": [
+        "DEP005"
+      ],
+      "loan_repayment": [
+        "DEBT001",
+        "DEBT002",
+        "DEBT006"
+      ],
+      "investment_return": [
+        "RET001",
+        "RET006"
+      ],
+      "xirr": [
+        "XIRR001",
+        "XIRR005",
+        "XIRR006"
+      ],
+      "twr": [
+        "TWR001",
+        "TWR003"
+      ],
+      "inflation": [
+        "RET004"
+      ],
+      "financial_independence": [
+        "RES004",
+        "RES005"
+      ],
+      "negative_flows": [
+        "XIRR008",
+        "RES002"
+      ],
+      "zero_values": [
+        "NW002",
+        "NW006",
+        "SIM002"
+      ],
+      "missing_data": [
+        "NW004",
+        "DEBT005",
+        "IMP005"
+      ],
+      "missing_fx": [
+        "FX004"
+      ],
+      "leap_year": [
+        "DEP002",
+        "XIRR002"
+      ],
+      "month_year_boundaries": [
+        "DATE001",
+        "DEP003"
+      ]
+    },
+    "fixture_count": 93,
+    "source_ids": 121,
+    "source_references_resolved": true,
+    "er_blocks": 10,
+    "manifest_files_verified": 22,
+    "application_tested": false
+  },
+  "original_88_cases_unchanged": true,
+  "repository_modified": false,
+  "audit_date": "2026-12-01"
+}

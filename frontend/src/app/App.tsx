@@ -14,6 +14,8 @@ import { destinations, navigation, type Destination } from './navigation';
 
 const Dashboard = lazy(() => import('../features/dashboard/Dashboard').then((module) => ({ default: module.Dashboard })));
 
+const LedgerPage = lazy(() => import('../features/ledger/LedgerPage').then((module) => ({ default: module.LedgerPage })));
+
 function Shell() {
   const { pathname } = useLocation();
   const priorPath = useRef(pathname);
@@ -96,6 +98,8 @@ export function App() {
     <Routes>
       <Route element={<Shell />}>
         <Route index element={<Dashboard />} />
+        <Route path="/accounts" element={<LedgerPage view="accounts" />} />
+        <Route path="/cash-flow" element={<LedgerPage view="events" />} />
         {navigation.flatMap((group) => group.items).filter((item) => item.description).map((item) => (
           <Route key={item.path} path={item.path} element={<ModulePage item={item} />} />
         ))}

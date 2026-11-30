@@ -8,7 +8,7 @@ from sqlalchemy import inspect, text
 
 from backend.api.schemas import Preferences, PreferencesUpdate
 from backend.config import ROOT, Config
-from backend.storage.database import make_engine, migrate
+from backend.storage.database import immediate_transaction, make_engine, migrate
 from backend.storage.preferences import read_preferences, update_preferences
 
 
@@ -31,7 +31,13 @@ def test_migrations_and_persistence(tmp_path: Path):
         assert values.theme == "light" and values.sidebar_collapsed
         assert values.capital_period == "1y"
         assert inspect(restarted).get_table_names() == [
+            "accounts",
             "alembic_version",
+            "currencies",
+            "financial_events",
+            "journal_lines",
+            "ledger_categories",
+            "ledger_requests",
             "preferences",
         ]
         with restarted.connect() as connection:
@@ -122,7 +128,10 @@ def test_recovers_legacy_partial_migration_without_discarding_data(
     config = Config(data_dir=tmp_path)
     engine = make_engine(config)
     try:
-        migrate(engine)
+        alembic_config = AlembicConfig(str(ROOT / "backend" / "alembic.ini"))
+        with immediate_transaction(engine) as connection:
+            alembic_config.attributes["connection"] = connection
+            command.upgrade(alembic_config, "0001_preferences")
         update_preferences(
             engine, PreferencesUpdate(theme="light", capital_period="6m")
         )
@@ -146,7 +155,7 @@ def test_recovers_legacy_partial_migration_without_discarding_data(
                 connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0001_preferences"
+                == "0002_ledger"
             )
     finally:
         engine.dispose()
@@ -239,7 +248,7 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 from backend.config import Config
-from backend.storage.database import make_engine, migrate
+from backend.storage.database import immediate_transaction, make_engine, migrate
 
 with patch("alembic.op.bulk_insert", side_effect=lambda *a, **kw: os._exit(7)):
     migrate(make_engine(Config(data_dir=Path(sys.argv[1]))))
