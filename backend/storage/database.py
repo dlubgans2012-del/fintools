@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.config import ROOT, Config
+from backend.storage.analytics import ExactSum
 from backend.storage.ledger import MoneyIsBalanced, metadata
 
 
@@ -58,6 +59,7 @@ def configure_sqlite(connection, _record):
     connection.execute("PRAGMA recursive_triggers = ON")
     connection.execute("PRAGMA busy_timeout = 10000")
     connection.create_aggregate("money_is_balanced", 1, MoneyIsBalanced)
+    connection.create_aggregate("exact_sum", 1, ExactSum)
 
 
 @contextmanager

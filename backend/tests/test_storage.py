@@ -38,6 +38,7 @@ def test_migrations_and_persistence(tmp_path: Path):
             "journal_lines",
             "ledger_categories",
             "ledger_requests",
+            "monthly_budgets",
             "preferences",
         ]
         with restarted.connect() as connection:
@@ -155,7 +156,7 @@ def test_recovers_legacy_partial_migration_without_discarding_data(
                 connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0003_ledger_integrity"
+                == "0004_analytics_budget"
             )
     finally:
         engine.dispose()

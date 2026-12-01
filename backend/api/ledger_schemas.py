@@ -26,7 +26,9 @@ EventKind = Literal[
 ]
 HistoryKind = EventKind | Literal["reversal"]
 EventStatus = Literal["draft", "posted"]
-ExpenseCategory = Literal["food", "housing", "transport", "health", "other_expense"]
+CategoryCode = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,47}$")]
+IncomeSource = Literal["active", "passive", "other", "unclassified"]
+Recurrence = Literal["recurring", "nonrecurring"]
 AccountName = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
 ]
@@ -64,12 +66,15 @@ class EventInput(Command):
     amount_minor: MinorText
     account_id: AccountId
     related_account_id: AccountId | None = None
-    category_code: ExpenseCategory | None = None
+    category_code: CategoryCode | None = None
     fee_minor: MinorText | None = None
     interest_minor: MinorText | None = None
     from_accrual: bool | None = None
     tax_minor: MinorText | None = None
     salary_basis: SalaryBasis | None = None
+    recurrence: Recurrence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     refund_of: Annotated[int, Field(gt=0, le=MAX_MINOR, strict=True)] | None = None
     description: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=250)] | None
@@ -97,8 +102,10 @@ class Currency(BaseModel):
 
 
 class Category(BaseModel):
-    code: ExpenseCategory
+    code: CategoryCode
     name: str
+    parent_code: CategoryCode | None = None
+    archived_at: str | None = None
 
 
 class ReferenceData(BaseModel):
@@ -106,6 +113,7 @@ class ReferenceData(BaseModel):
     base_currency: Literal["USD"] = "USD"
     currencies: list[Currency]
     expense_categories: list[Category]
+    income_categories: list[Category]
 
 
 class Account(BaseModel):

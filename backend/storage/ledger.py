@@ -35,6 +35,9 @@ categories = Table(
     Column("code", Text, primary_key=True, nullable=False),
     Column("name", Text, nullable=False),
     Column("kind", Text, nullable=False),
+    Column("parent_code", Text, ForeignKey("ledger_categories.code")),
+    Column("income_source", Text),
+    Column("archived_at", Text),
     CheckConstraint("kind IN ('income', 'expense')", name="ledger_category_kind"),
 )
 

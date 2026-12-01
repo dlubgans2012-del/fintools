@@ -49,10 +49,12 @@ def create_app(
     app.include_router(router)
 
     @app.middleware("http")
-    async def prevent_ledger_caching(request: Request, call_next):
+    async def prevent_financial_caching(request: Request, call_next):
         response = await call_next(request)
         path = request.url.path
-        if path == "/api/v1/ledger" or path.startswith("/api/v1/ledger/"):
+        if path == "/api/v1/ledger" or path.startswith(
+            ("/api/v1/ledger/", "/api/v1/analytics/")
+        ):
             response.headers["Cache-Control"] = "no-store"
         return response
 
