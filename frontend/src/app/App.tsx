@@ -20,6 +20,8 @@ const ReportPage = lazy(() => import('../features/analytics/ReportPage').then((m
 const BudgetPage = lazy(() => import('../features/analytics/BudgetPage').then((module) => ({ default: module.BudgetPage })));
 const CategoriesPage = lazy(() => import('../features/analytics/CategoriesPage').then((module) => ({ default: module.CategoriesPage })));
 
+const RatesPage = lazy(() => import('../features/fx/RatesPage').then((module) => ({ default: module.RatesPage })));
+
 function Shell() {
   const { pathname } = useLocation();
   const priorPath = useRef(pathname);
@@ -107,6 +109,7 @@ export function App() {
         <Route path="/cash-flow/analytics" element={<ReportPage key="cash-flow" view="cash-flow" />} />
         <Route path="/passive-income" element={<ReportPage key="passive-income" view="passive-income" />} />
         <Route path="/budget" element={<BudgetPage />} />
+        <Route path="/fx-rates" element={<RatesPage />} />
         <Route path="/categories" element={<CategoriesPage />} />
         {navigation.flatMap((group) => group.items).filter((item) => item.description).map((item) => (
           <Route key={item.path} path={item.path} element={<ModulePage item={item} />} />

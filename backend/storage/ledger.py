@@ -22,6 +22,8 @@ currencies = Table(
     Column("code", Text, primary_key=True, nullable=False),
     Column("name", Text, nullable=False),
     Column("exponent", Integer, nullable=False),
+    Column("symbol", Text, nullable=False, server_default=""),
+    Column("active", Integer, nullable=False, server_default="1"),
     CheckConstraint("length(code) = 3 AND code = upper(code)", name="currency_code"),
     CheckConstraint(
         "typeof(exponent) = 'integer' AND exponent BETWEEN 0 AND 18",

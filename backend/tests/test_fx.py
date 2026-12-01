@@ -1,0 +1,475 @@
+"""Independent FX oracles through the browser-facing API and posted ledger."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
+from decimal import Decimal
+from threading import Barrier
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from backend.api.fx_schemas import QuoteDownload
+from backend.config import ROOT, Config
+from backend.main import create_app
+from backend.services import fx_providers, ledger
+from backend.storage.fx import observations
+from backend.storage.ledger import events
+from backend.tests.test_analytics_integration import (
+    SYNTHETIC,
+    account,
+    headers,
+    post,
+    result,
+)
+
+BASE = "/api/v1"
+DAY = "2025-01-03"
+FX = BASE + "/fx"
+EVENTS = BASE + "/ledger/events"
+CASES = {
+    case["id"]: case
+    for case in json.loads(
+        (
+            ROOT / "docs/financial_methodology/docs/13_financial_test_cases.json"
+        ).read_text(encoding="utf-8")
+    )["cases"]
+}
+
+
+@pytest.fixture
+def book(tmp_path):
+    with TestClient(
+        create_app(Config(data_dir=tmp_path)), base_url="http://localhost"
+    ) as client:
+        yield client
+
+
+def quote(book, src, target, value, on=DAY, **extra):
+    return result(
+        book.post(
+            FX + "/quotes",
+            headers=SYNTHETIC,
+            json={
+                "from_currency": src,
+                "to_currency": target,
+                "rate": value,
+                "rate_date": on,
+                "source_label": "Синтетическая котировка",
+                "manual_reason": "Независимая сверка",
+                **extra,
+            },
+        )
+    )
+
+
+def rate(book, src, target, on=DAY, **extra):
+    return result(
+        book.get(
+            FX + "/rate",
+            params={
+                "from_currency": src,
+                "to_currency": target,
+                "on": on,
+                **extra,
+            },
+        )
+    )
+
+
+def policy(book, **patch):
+    current = result(book.get(FX + "/settings"))
+    body = {
+        key: current[key]
+        for key in ("base_currency", "max_age_days", "provider", "allow_downloads")
+    }
+    return result(book.put(FX + "/settings", headers=SYNTHETIC, json=body | patch))
+
+
+def view(book, start=DAY, end=DAY, **attrs):
+    return result(
+        book.get(
+            FX + "/valuation",
+            params={
+                "period": "custom",
+                "start": start,
+                "end": end,
+                **attrs,
+            },
+        )
+    )
+
+
+def exchange_request(src, target, **fields):
+    return {
+        "type": "exchange",
+        "effective_date": DAY,
+        "account_id": src,
+        "related_account_id": target,
+        "amount_minor": "10000",
+        "received_minor": "9000",
+        **fields,
+    }
+
+
+def exchange(book, src, target, **fields):
+    return result(
+        book.post(
+            EVENTS, headers=headers(), json=exchange_request(src, target, **fields)
+        )
+    )
+
+
+def test_FX009_identity_without_quotes(book):
+    fixture = CASES["FX009"]
+    bank = account(book, "Банк")
+    post(book, "opening", bank, 12345, DAY)
+    selected = rate(book, "USD", "USD")
+    assert (
+        selected["rate"] == fixture["expected"]["rate"]
+        and selected["status"] == "identity"
+    )
+    assert view(book)["capital"]["net_worth"]["value"] == "12345"
+
+
+def test_FX001_direct_and_inverse(book):
+    fixture = CASES["FX001"]
+    bank = account(book, "EUR", currency="EUR")
+    post(book, "opening", bank, 100000, DAY)
+    stored = quote(book, "EUR", "USD", fixture["input"]["base_per_currency"])
+    assert rate(book, "EUR", "USD")["quotes"][0]["id"] == stored["id"]
+    assert view(book)["capital"]["assets"]["value"] == str(
+        int(fixture["expected"]["value"]) * 100
+    )
+    reverse = rate(book, "USD", "EUR")
+    assert reverse["kind"] == "inverse" and abs(
+        Decimal(reverse["rate"]) * Decimal("1.1") - 1
+    ) < Decimal("1e-27")
+
+
+def test_FX002_and_FX003_nominal_and_same_snapshot_cross(book):
+    nominal = CASES["FX002"]
+    quote(
+        book,
+        "VND",
+        "UZS",
+        nominal["input"]["rate"],
+        source_unit=nominal["input"]["nominal"],
+    )
+    assert rate(book, "VND", "UZS")["rate"] == nominal["expected"]["quote_per_unit"]
+    pair = CASES["FX003"]
+    left = quote(book, "USD", "UZS", pair["input"]["uzs_per_usd"])
+    assert rate(book, "EUR", "USD")["rate"] is None
+    quote(book, "EUR", "UZS", pair["input"]["uzs_per_eur"], "2025-01-02")
+    assert rate(book, "EUR", "USD")["rate"] is None
+    right = quote(book, "EUR", "UZS", pair["input"]["uzs_per_eur"])
+    cross = rate(book, "EUR", "USD")
+    assert cross["kind"] == "cross"
+    assert cross["rate"] == pair["expected"]["usd_per_eur"]
+    assert {item["id"] for item in cross["quotes"]} == {left["id"], right["id"]}
+
+
+def test_FX004_partial_consolidated_assets_and_debt(book):
+    base = account(book, "USD")
+    other = account(book, "UZS", currency="UZS")
+    debt = account(book, "Долг", currency="EUR", kind="liability")
+    for aid, total in ((base, 2500), (other, 100000), (debt, 1200)):
+        post(book, "opening", aid, total, DAY)
+    quote(book, "EUR", "USD", "1.2")
+    data = view(book)
+    assert data["capital"]["assets"] == {
+        "value": None,
+        "known_subtotal": "2500",
+        "status": "incomplete",
+        "reason": ["missing_fx"],
+    }
+    assert data["capital"]["liabilities"]["value"] == "1440"
+    assert data["capital"]["net_worth"]["value"] is None
+    assert data["capital"]["net_worth"]["known_subtotal"] == "1060"
+    assert data["coverage"] == {"positions": 3, "valued": 2}
+    assert data["missing_pairs"][0]["from_currency"] == "UZS"
+
+
+def test_FX005_FX006_weekend_and_future_quote_policy(book, monkeypatch):
+    from backend.services import fx
+
+    policy(book, max_age_days=4)
+    first = CASES["FX005"]
+    clocks = iter(
+        [
+            row["recorded_at"].replace("Z", ".000000+00:00")
+            for row in first["input"]["quotes"]
+            for _ in range(2)
+        ]
+    )
+    last = "2025-01-06T20:00:00.000000+00:00"
+    # Freeze observation knowledge timestamps without changing the API's clock.
+    monkeypatch.setattr(fx, "now", lambda: next(clocks, last))
+    before = quote(book, "EUR", "USD", "1.1")
+    quote(book, "EUR", "USD", "1.2", "2025-01-06")
+    selected = rate(
+        book,
+        "EUR",
+        "USD",
+        first["input"]["valuation_date"],
+        known_at=first["input"]["known_at"],
+    )
+    assert selected["rate"] == first["expected"]["rate"]
+    assert selected["age_days"] == first["expected"]["age_days"]
+    assert selected["quotes"][0]["id"] == before["id"]
+    assert rate(book, "EUR", "USD", "2025-01-02")["status"] == "missing"
+    assert rate(book, "EUR", "USD", "2025-01-05")["age_days"] == 2
+    old = rate(
+        book,
+        "EUR",
+        "USD",
+        CASES["FX006"]["input"]["valuation_date"],
+        known_at="2025-01-04T23:59:59Z",
+    )
+    assert (
+        old["status"] == "stale"
+        and old["age_days"] == CASES["FX006"]["expected"]["age_days"]
+    )
+    assert rate(book, "EUR", "USD", "2025-01-20", mode="strict")["rate"] is None
+
+
+@pytest.mark.parametrize(
+    ("fee_place", "expected"),
+    [("source", "-200"), ("target", "-220"), ("third", "-50"), ("none", "0")],
+)
+def test_exchange_preview_posting_fees_and_synthetic_balance(book, fee_place, expected):
+    usd = account(book, "USD")
+    eur = account(book, "EUR", currency="EUR")
+    vnd = account(book, "VND", currency="VND")
+    for aid, total in ((usd, 100000), (eur, 10000), (vnd, 100000)):
+        post(book, "opening", aid, total, "2025-01-02")
+    quote(book, "EUR", "USD", "1.10", "2025-01-02")
+    quote(book, "VND", "USD", "0.00005", "2025-01-02")
+    fee = "0" if fee_place == "none" else "10000" if fee_place == "third" else "200"
+    account_fee = {"source": None, "target": eur, "third": vnd, "none": None}[fee_place]
+    body = exchange_request(
+        usd, eur, fee_minor=fee, fee_account_id=account_fee, exchange_rate="0.9"
+    )
+    preview = result(
+        book.post(BASE + "/ledger/exchange-preview", headers=SYNTHETIC, json=body)
+    )
+    assert preview["actual_rate"] == "0.9"
+    assert (
+        preview["fee_currency"]
+        == {"source": "USD", "target": "EUR", "third": "VND", "none": None}[fee_place]
+    )
+    with book.app.state.engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql(
+                "SELECT count(*) FROM accounts WHERE system_code='fx-clearing'"
+            ).scalar_one()
+            == 0
+        )
+    shared = headers()
+    booking = result(book.post(EVENTS, headers=shared, json=body))
+    repeated = result(book.post(EVENTS, headers=shared, json=body))
+    assert booking["id"] == repeated["id"]
+    assert booking["received_minor"] == "9000" and booking["received_currency"] == "EUR"
+    per_currency = {}
+    for line in booking["lines"]:
+        per_currency[line["currency_code"]] = per_currency.get(
+            line["currency_code"], 0
+        ) + int(line["amount_minor"])
+    assert not any(per_currency.values())
+    report = view(book)
+    assert report["flows"]["income"]["value"] == "0"
+    assert report["flows"]["expense"]["value"] == str(-int(expected))
+    assert report["bridge"]["components"]["fees"] == expected
+    assert report["bridge"]["components"]["execution"] == "-100"
+    assert report["bridge"]["change_minor"] == str(-100 + int(expected))
+    assert Decimal(report["bridge"]["calculation_residual"]) == 0
+    assert {row["id"] for row in report["accounts"]} == {usd, eur, vnd}
+    for row in preview["balances"]:
+        assert (
+            next(
+                item for item in report["accounts"] if item["id"] == row["account_id"]
+            )["native_minor"]
+            == row["after_minor"]
+        )
+
+
+def test_exchange_archived_replacement_explicit_confirmation_and_rollback(book):
+    usd, eur = account(book, "USD"), account(book, "EUR", currency="EUR")
+    extra = account(book, "Второй EUR", currency="EUR")
+    post(book, "opening", usd, 100000, "2025-01-02")
+    post(book, "opening", eur, 10000, "2025-01-02")
+    original = exchange(book, usd, eur)
+    result(book.put(BASE + f"/ledger/accounts/{eur}/archive", headers=SYNTHETIC))
+    path = EVENTS + f"/{original['id']}/correction"
+    body = original["command"] | {
+        "received_minor": "9100",
+        "correction_reason": "Сверка выписки",
+    }
+    bad_account = book.post(
+        path, headers=headers(), json=body | {"related_account_id": extra}
+    )
+    assert bad_account.status_code == 409
+    bad_rate = book.post(
+        path, headers=headers(), json=body | {"exchange_rate": "0.999"}
+    )
+    assert bad_rate.json()["error"] == "exchange_rate_mismatch"
+    with book.app.state.engine.connect() as connection:
+        assert (
+            connection.exec_driver_sql(
+                "SELECT count(*) FROM financial_events WHERE reversal_of IS NOT NULL"
+            ).scalar_one()
+            == 0
+        )
+    replaced = result(book.post(path, headers=headers(), json=body))
+    assert replaced["replacement"]["command"]["related_account_id"] == eur
+    result(
+        book.post(
+            EVENTS + f"/{replaced['replacement']['id']}/reversal",
+            headers=headers(),
+            json={"correction_reason": "Обратные проводки"},
+        )
+    )
+    accounts = result(book.get(BASE + "/ledger/accounts"))["accounts"]
+    assert {a["id"]: a["balance_minor"] for a in accounts if a["id"] in (usd, eur)} == {
+        usd: "100000",
+        eur: "10000",
+    }
+
+
+def test_exchange_concurrent_retries_produce_one_posting(book):
+    usd, eur = account(book, "USD"), account(book, "EUR", currency="EUR")
+    body = exchange_request(usd, eur)
+    shared = headers()
+    gate = Barrier(2)
+
+    def concurrent_post():
+        gate.wait(timeout=5)
+        return result(book.post(EVENTS, headers=shared, json=body))["id"]
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pair = [executor.submit(concurrent_post) for _ in range(2)]
+        assert len({work.result(10) for work in pair}) == 1
+    with book.app.state.engine.connect() as connection:
+        assert len(connection.execute(select(events)).all()) == 1
+        assert connection.exec_driver_sql("PRAGMA integrity_check").scalar_one() == "ok"
+        assert connection.exec_driver_sql("PRAGMA foreign_key_check").all() == []
+
+
+def test_revaluation_cuts_at_flows_and_keeps_native_balances(book):
+    uzs = account(book, "UZS", currency="UZS")
+    post(book, "opening", uzs, 100000000000, "2025-01-01")
+    for day, value in (
+        ("2025-01-01", "12500"),
+        ("2025-01-03", "13000"),
+        ("2025-01-04", "14000"),
+    ):
+        quote(book, "USD", "UZS", value, day)
+    no_moves = view(book, "2025-01-02", "2025-01-03")
+    assert no_moves["opening"]["net_worth"]["value"] == "8000000"
+    assert no_moves["capital"]["net_worth"]["value"] == "7692308"
+    assert no_moves["bridge"]["components"]["revaluation"] == "-307692"
+    post(
+        book,
+        "other_income",
+        uzs,
+        1300000000,
+        "2025-01-03",
+        category_code="rent",
+        salary_basis="net_only",
+    )
+    post(book, "expense", uzs, 140000000, "2025-01-04", category_code="food")
+    report = view(book, "2025-01-02", "2025-01-04")
+    assert report["flows"]["passive"]["value"] == "100000"
+    assert report["flows"]["expense"]["value"] == "10000"
+    assert report["flows"]["savings_rate"]["value"] == "0.900000000000"
+    assert report["bridge"]["components"]["operations"] == "90000"
+    assert report["bridge"]["components"]["revaluation"] == "-864286"
+    assert report["capital"]["net_worth"]["value"] == "7225714"
+    assert abs(Decimal(report["bridge"]["calculation_residual"])) < Decimal("1e-40")
+
+
+def test_HIST001_quote_revision_and_base_switch_keep_native_records(book):
+    eur = account(book, "EUR", currency="EUR")
+    usd = account(book, "USD")
+    for aid in (usd, eur):
+        post(book, "opening", aid, 10000, DAY)
+    first = quote(book, "EUR", "USD", "1.1")
+    old = view(book, include_inputs=True)
+    new = quote(book, "EUR", "USD", "1.2", supersedes_id=first["id"])
+    rerun = view(book, known_at=old["known_at"], include_inputs=True)
+    assert rerun["capital"] == old["capital"] and rerun["event_ids"] == old["event_ids"]
+    assert rerun["quote_ids"] == [first["id"]]
+    fresh = view(book)
+    assert fresh["quote_ids"] == [new["id"]]
+    assert fresh["capital"]["net_worth"]["value"] == "22000"
+    policy(book, base_currency="EUR")
+    assert view(book)["capital"]["net_worth"]["value"] == "18333"
+    policy(book, base_currency="USD")
+    assert view(book)["capital"] == fresh["capital"]
+    assert {row["native_minor"] for row in view(book)["accounts"]} == {"10000"}
+
+
+def test_large_negative_and_nonrepresentable_rates(book):
+    wallet = account(book, "VND", currency="VND")
+    post(book, "opening", wallet, -9007199254740995, DAY)
+    quote(book, "VND", "USD", "0.000040001")
+    data = view(book)
+    assert data["capital"]["assets"]["value"] == "0"
+    assert data["capital"]["liabilities"]["value"] == "36029697738889"
+    assert data["accounts"][0]["native_minor"] == "-9007199254740995"
+    for invalid in ["0", "-1", "0.0000000000000000001", "9" * 39]:
+        bad = book.post(
+            FX + "/quotes",
+            headers=SYNTHETIC,
+            json={
+                "from_currency": "USD",
+                "to_currency": "EUR",
+                "rate_date": DAY,
+                "rate": invalid,
+                "manual_reason": "Проверка",
+                "source_label": "Синтетика",
+            },
+        )
+        assert bad.status_code == 422
+
+
+def test_provider_contracts_opt_in_cached_and_no_future_quotes(book):
+    payload = QuoteDownload(on=date.fromisoformat(DAY))
+    downloaded = []
+    content = [
+        {"Ccy": code, "Rate": value, "Date": "03.01.2025", "Nominal": unit}
+        for (code, value, unit) in [
+            ("USD", "12000", 1),
+            ("EUR", "13200", 1),
+            ("VND", "4.80", 10),
+            ("RUB", "100", 1),
+            ("THB", "330", 1),
+        ]
+    ]
+
+    def sample(url):
+        downloaded.append(url)
+        return json.dumps(content).encode()
+
+    engine = book.app.state.engine
+    with pytest.raises(ledger.LedgerError, match="fx_downloads_disabled"):
+        fx_providers.import_day(engine, payload, sample)
+    assert downloaded == []
+    policy(book, allow_downloads=True)
+    assert fx_providers.import_day(engine, payload, sample)["saved"] == 5
+    assert fx_providers.import_day(engine, payload, sample)["cached"]
+    assert downloaded == [f"https://cbu.uz/en/arkhiv-kursov-valyut/json/all/{DAY}/"]
+    assert rate(book, "VND", "USD")["rate"] == "0.00004"
+    with pytest.raises(ledger.LedgerError, match="fx_download_rate_limit"):
+        fx_providers.import_day(
+            engine, payload.model_copy(update={"refresh": True}), sample
+        )
+    alternate = QuoteDownload(provider="cbr", on=date.fromisoformat(DAY))
+    future = (date.fromisoformat(DAY) + timedelta(days=1)).strftime("%d.%m.%Y")
+    xml = f'<ValCurs Date="{future}"><Valute><CharCode>USD</CharCode><Nominal>1</Nominal><Value>97,1</Value></Valute></ValCurs>'
+    with pytest.raises(ledger.LedgerError, match="fx_provider_invalid"):
+        fx_providers.import_day(engine, alternate, lambda _: xml.encode())
+    assert fx_providers.cbr_rows(xml.encode())[0].rate == "97.1"
+    with engine.connect() as connection:
+        assert len(connection.execute(select(observations)).all()) == 5

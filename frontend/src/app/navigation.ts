@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, Bot, Calculator, ListTree, ReceiptText, ChartNoAxesCombined, Coins, CreditCard, Landmark,
+  ArrowLeftRight, Banknote, Bot, Calculator, ListTree, ReceiptText, ChartNoAxesCombined, Coins, CreditCard, Landmark,
   LayoutDashboard, Settings, Shield, Target, Wallet,
   type LucideIcon,
 } from 'lucide-react';
@@ -19,6 +19,7 @@ export const navigation: { label: string; items: Destination[] }[] = [
       { path: '/assets', label: 'Активы', icon: Wallet, description: 'Здесь появится реестр активов с историей оценок.' },
       { path: '/liabilities', label: 'Обязательства', icon: CreditCard, description: 'Здесь появится учёт долгов, ставок и сроков погашения.' },
       { path: '/accounts', label: 'Счета', icon: Landmark },
+      { path: '/fx-rates', label: 'Валютные курсы', icon: Banknote },
       { path: '/cash-flow', label: 'Доходы и расходы', icon: ArrowLeftRight },
     ],
   },

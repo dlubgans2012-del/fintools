@@ -165,7 +165,9 @@ def month_windows(window):
         start = end + DAY
 
 
-def fact_rows(filters, window, catalog, measure=None):
+def fact_rows(
+    filters, window, catalog, measure=None, *, all_currencies=False, known_at=None
+):
     """One row per economically relevant journal line, using original metadata for reversals."""
     original = events.alias("reversed_event")
     raw = func.coalesce(original.c.command, events.c.command)
@@ -227,6 +229,7 @@ def fact_rows(filters, window, catalog, measure=None):
         events.c.reversal_of,
         events.c.replacement_of,
         role,
+        journal_lines.c.currency_code,
         journal_lines.c.amount_minor,
         cash.label("cash"),
         category.label("category"),
@@ -247,7 +250,6 @@ def fact_rows(filters, window, catalog, measure=None):
         .where(
             events.c.status == "posted",
             events.c.effective_date.between(window.start, window.end),
-            journal_lines.c.currency_code == filters.currency,
             or_(
                 recognized_income,
                 recognized_expense,
@@ -255,6 +257,10 @@ def fact_rows(filters, window, catalog, measure=None):
             ),
         )
     )
+    if not all_currencies:
+        query = query.where(journal_lines.c.currency_code == filters.currency)
+    if known_at:
+        query = query.where(events.c.posted_at <= known_at)
     if filters.kind:
         query = query.where(
             event_type == filters.kind
@@ -262,7 +268,23 @@ def fact_rows(filters, window, catalog, measure=None):
             else events.c.type == "reversal"
         )
     if filters.account:
-        query = query.where(report_account_scope(raw, event_type, filters.account))
+        query = query.where(
+            or_(
+                and_(
+                    event_type != "exchange",
+                    report_account_scope(raw, event_type, filters.account),
+                ),
+                and_(
+                    event_type == "exchange",
+                    role == "fee",
+                    func.coalesce(
+                        func.json_extract(raw, "$.fee_account_id"),
+                        func.json_extract(raw, "$.account_id"),
+                    )
+                    == filters.account,
+                ),
+            )
+        )
     if filters.category:
         codes = (
             [filters.category]
@@ -322,13 +344,13 @@ class Flows:
         self.gross_unknown = defaultdict(int)
         self.has_postings = False
 
-    def add(self, row, basis):
+    def add(self, row, basis, factor=1):
         self.has_postings = True
-        amount = int(row.amount_minor)
+        amount = int(row.amount_minor) * factor
         amounts = self.values
         if row.role == INCOME and not row.cash:
             gross = -amount
-            disposable = gross - int(row.withholding)
+            disposable = gross - int(row.withholding) * factor
             value = disposable if basis == "cash_received" else gross
             source = row.income_source or "unclassified"
             source_key = "passive" if source == "passive" else f"{source}_income"
@@ -638,6 +660,7 @@ def difference(current, earlier):
 
 
 def validate_scope(connection, filters, catalog):
+    ledger.currency_record(connection, filters.currency)
     if filters.account:
         account = ledger.user_account(connection, filters.account)
         if account.currency_code != filters.currency:

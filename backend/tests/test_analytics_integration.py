@@ -527,7 +527,7 @@ def test_0004_upgrade_is_atomic_with_an_archived_posted_legacy_book(
                 connection.exec_driver_sql(
                     "SELECT version_num FROM alembic_version"
                 ).scalar_one()
-                == "0004_analytics_budget"
+                == "0005_multicurrency"
             )
             assert (
                 connection.exec_driver_sql("PRAGMA integrity_check").scalar_one()

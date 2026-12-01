@@ -35,6 +35,10 @@ def test_migrations_and_persistence(tmp_path: Path):
             "alembic_version",
             "currencies",
             "financial_events",
+            "fx_downloads",
+            "fx_observations",
+            "fx_settings_versions",
+            "fx_sources",
             "journal_lines",
             "ledger_categories",
             "ledger_requests",
@@ -156,7 +160,7 @@ def test_recovers_legacy_partial_migration_without_discarding_data(
                 connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0004_analytics_budget"
+                == "0005_multicurrency"
             )
     finally:
         engine.dispose()

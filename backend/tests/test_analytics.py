@@ -490,7 +490,7 @@ def test_migrate_existing_ledger_and_restart(tmp_path):
                 connection.exec_driver_sql(
                     "SELECT version_num FROM alembic_version"
                 ).scalar_one()
-                == "0004_analytics_budget"
+                == "0005_multicurrency"
             )
             assert connection.exec_driver_sql("PRAGMA integrity_check").scalar() == "ok"
             assert not connection.exec_driver_sql("PRAGMA foreign_key_check").all()

@@ -17,6 +17,7 @@ export function LedgerPage({ view }: { view: 'accounts' | 'events' }) {
   function refresh() {
     void client.invalidateQueries({ queryKey: ['ledger'] });
     void client.invalidateQueries({ queryKey: ['analytics'] });
+    void client.invalidateQueries({ queryKey: ['fx'] });
   }
 
   return (

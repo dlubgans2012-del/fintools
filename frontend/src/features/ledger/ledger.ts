@@ -16,6 +16,7 @@ export const eventLabels = {
   other_income: 'Прочий доход',
   expense: 'Расход',
   transfer: 'Перевод между счетами',
+  exchange: 'Обмен валют',
   loan_draw: 'Получение кредита',
   loan_payment: 'Погашение кредита',
   interest_payment: 'Уплата процентов',
@@ -31,6 +32,8 @@ export interface Currency {
   code: string;
   name: string;
   exponent: number;
+  symbol?: string;
+  active?: boolean;
 }
 
 export type IncomeSource = 'active' | 'passive' | 'other' | 'unclassified';
@@ -82,6 +85,9 @@ export interface EventInput {
   related_account_id?: string | null;
   category_code?: string | null;
   fee_minor?: string | null;
+  received_minor?: string | null;
+  exchange_rate?: string | null;
+  fee_account_id?: string | null;
   interest_minor?: string | null;
   tax_minor?: string | null;
   salary_basis?: SalaryBasis | null;
@@ -108,6 +114,8 @@ export interface EventSummary {
   related_account_name: string | null;
   currency_code: string | null;
   amount_minor: string | null;
+  received_minor?: string;
+  received_currency?: string;
 }
 
 export interface EventDetail extends EventSummary {
@@ -158,6 +166,19 @@ const errors: Record<string, string> = {
   invalid_amount: 'Проверьте сумму операции и дополнительные платежи.',
   invalid_minor_units: 'Введите сумму в допустимом формате.',
   int64_overflow: 'Сумма превышает допустимый предел.',
+  invalid_currency: 'Выберите валюту из справочника.',
+  exchange_requires_distinct_currencies: 'Для обмена выберите счета в разных валютах.',
+  exchange_received_required: 'Введите положительную сумму зачисления.',
+  exchange_rate_mismatch: 'Указанный курс не согласуется со списанием и зачислением после округления.',
+  exchange_fee_required: 'Введите комиссию для отдельного счёта списания.',
+  invalid_fx_rate: 'Введите положительное значение курса.',
+  future_fx_rate: 'Выберите дату до сегодняшнего дня включительно.',
+  fx_version_conflict: 'На эту дату уже есть версия курса. Откройте её для исправления.',
+  fx_downloads_disabled: 'Разрешите загрузку в настройках котировок.',
+  fx_download_rate_limit: 'Поставщик недавно запрошен. Дайте текущему запросу завершиться и повторите.',
+  fx_provider_unavailable: 'Поставщик недоступен. Сохранённые курсы и ручной ввод работают.',
+  fx_provider_invalid: 'Поставщик вернул данные, которые не прошли проверку.',
+  decimal_precision: 'Курс выходит за допустимую точность или диапазон.',
   currency_mismatch: 'Выберите счета в одной валюте.',
   distinct_accounts_required: 'Выберите два разных счёта.',
   future_effective_date: 'Будущую операцию можно сохранить как черновик и провести в день операции.',

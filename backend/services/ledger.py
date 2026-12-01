@@ -5,6 +5,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from decimal import Decimal, localcontext
 from uuid import uuid4
 
 from sqlalchemy import case, exists, func, insert, or_, select, update
@@ -17,10 +18,17 @@ from backend.api.ledger_schemas import (
     EventDetail,
     EventInput,
     EventSummary,
+    ExchangePreview,
     ReferenceData,
 )
-from backend.services.money import parse_minor, validate_minor
+from backend.services.money import (
+    DECIMAL_CONTEXT,
+    canonical_decimal,
+    parse_minor,
+    validate_minor,
+)
 from backend.storage.database import immediate_transaction
+from backend.storage.fx import settings as fx_settings
 from backend.storage.ledger import (
     accounts,
     categories,
@@ -38,6 +46,13 @@ EXTRA_FIELDS = {
     "other_income": {"category_code", "tax_minor", "salary_basis", "recurrence"},
     "expense": {"category_code"},
     "transfer": {"related_account_id", "fee_minor"},
+    "exchange": {
+        "related_account_id",
+        "fee_minor",
+        "received_minor",
+        "exchange_rate",
+        "fee_account_id",
+    },
     "loan_draw": {"related_account_id"},
     "loan_payment": {"related_account_id", "interest_minor", "from_accrual"},
     "interest_payment": {"related_account_id", "from_accrual"},
@@ -90,6 +105,11 @@ def reference_data(engine: Engine) -> ReferenceData:
             categories.c.income_source,
         ).order_by(categories.c.name, categories.c.code)
         return ReferenceData(
+            base_currency=connection.scalar(
+                select(fx_settings.c.base_currency)
+                .order_by(fx_settings.c.id.desc())
+                .limit(1)
+            ),
             currencies=connection.execute(
                 select(currencies).order_by(currencies.c.code)
             )
@@ -106,6 +126,17 @@ def reference_data(engine: Engine) -> ReferenceData:
             .mappings()
             .all(),
         )
+
+
+def currency_record(connection, code, *, active=False):
+    row = (
+        connection.execute(select(currencies).where(currencies.c.code == code))
+        .mappings()
+        .one_or_none()
+    )
+    if row is None or (active and not row.active):
+        raise LedgerError("invalid_currency")
+    return row
 
 
 def user_account(connection: Connection, account_id: str, writable: bool = False):
@@ -129,6 +160,7 @@ def create_account(engine: Engine, payload: CreateAccount, key: str) -> Account:
     with immediate_transaction(engine) as connection:
 
         def create():
+            currency_record(connection, payload.currency_code, active=True)
             account_id = uuid4().hex
             connection.execute(
                 insert(accounts).values(
@@ -155,16 +187,17 @@ def archive_account(engine: Engine, account_id: str) -> Account:
         return account_view(connection, account_id)
 
 
-def active_openings():
+def active_openings(known_at=None):
     reversal = events.alias("opening_reversal")
-    return select(
+    undo = select(reversal.c.id).where(reversal.c.reversal_of == events.c.id)
+    query = select(
         func.json_extract(events.c.command, "$.account_id").label("account_id"),
         events.c.effective_date,
-    ).where(
-        events.c.type == "opening",
-        events.c.status == "posted",
-        ~exists(select(reversal.c.id).where(reversal.c.reversal_of == events.c.id)),
-    )
+    ).where(events.c.type == "opening", events.c.status == "posted")
+    if known_at:
+        undo = undo.where(reversal.c.posted_at <= known_at)
+        query = query.where(events.c.posted_at <= known_at)
+    return query.where(~exists(undo))
 
 
 def confirmed_initial(account, posted_on: date | None, as_of: date):
@@ -332,6 +365,8 @@ def system_account(
             name, kind = f"Начисленные проценты · {loan.name}", "interest_payable"
         elif code == "opening":
             name, kind = "Начальный капитал", "equity"
+        elif code == "fx-clearing":
+            name, kind = "Технический счёт обмена", "equity"
         else:
             name, kind = connection.execute(
                 select(categories.c.name, categories.c.kind).where(
@@ -373,6 +408,9 @@ def command_values(payload: EventInput):
         "salary_basis",
         "refund_of",
         "recurrence",
+        "received_minor",
+        "exchange_rate",
+        "fee_account_id",
     }
     if extra - EXTRA_FIELDS.get(payload.type, set()):
         raise LedgerError("unexpected_event_fields")
@@ -397,6 +435,7 @@ def command_values(payload: EventInput):
         raise LedgerError("refund_source_required")
     if payload.type in {
         "transfer",
+        "exchange",
         "loan_draw",
         "loan_payment",
         "interest_payment",
@@ -407,6 +446,16 @@ def command_values(payload: EventInput):
         raise LedgerError("distinct_accounts_required")
     if payload.type == "loan_payment" and payload.from_accrual and not interest:
         raise LedgerError("invalid_amount")
+    if payload.type == "exchange":
+        if payload.received_minor is None or parse_minor(payload.received_minor) <= 0:
+            raise LedgerError("exchange_received_required")
+        if payload.fee_account_id and not fee:
+            raise LedgerError("exchange_fee_required")
+        if (
+            payload.exchange_rate is not None
+            and Decimal(canonical_decimal(payload.exchange_rate)) <= 0
+        ):
+            raise LedgerError("invalid_fx_rate")
     return amount, fee, interest, tax
 
 
@@ -484,13 +533,13 @@ def generate_lines(
             payload.related_account_id,
             writable=payload.related_account_id not in archived_ids,
         )
-        if currency != related.currency_code:
+        if kind != "exchange" and currency != related.currency_code:
             raise LedgerError("currency_mismatch")
     required_kind = ("liability",) if kind == "interest_accrual" else ASSET_KINDS
     if kind != "opening" and account.kind not in required_kind:
         raise LedgerError("invalid_account_kind")
     if related and related.kind not in (
-        ASSET_KINDS if kind == "transfer" else ("liability",)
+        ASSET_KINDS if kind in ("transfer", "exchange") else ("liability",)
     ):
         raise LedgerError("invalid_account_kind")
 
@@ -513,12 +562,12 @@ def generate_lines(
 
     lines = []
 
-    def line(account_id, value, role, category=None):
+    def line(account_id, value, role, category=None, *, code=currency):
         if value:
             lines.append(
                 {
                     "account_id": account_id,
-                    "currency_code": currency,
+                    "currency_code": code,
                     "amount_minor": validate_minor(value),
                     "role": role,
                     "category_code": category,
@@ -564,6 +613,50 @@ def generate_lines(
         if fee:
             line(account.id, -fee, "fee")
             category_line("fees", fee, "fee")
+    elif kind == "exchange":
+        target = related.currency_code
+        if currency == target:
+            raise LedgerError("exchange_requires_distinct_currencies")
+        received = parse_minor(payload.received_minor)
+        if payload.exchange_rate is not None:
+            exponent = (
+                currency_record(connection, target).exponent
+                - currency_record(connection, currency).exponent
+            )
+            with localcontext(DECIMAL_CONTEXT):
+                implied = (
+                    Decimal(amount).scaleb(exponent) * Decimal(payload.exchange_rate)
+                ).to_integral_value()
+            if implied != received:
+                raise LedgerError("exchange_rate_mismatch")
+        line(account.id, -amount, "fx_exchange")
+        line(system_account(connection, currency, "fx-clearing"), amount, "fx_exchange")
+        line(related.id, received, "fx_exchange", code=target)
+        line(
+            system_account(connection, target, "fx-clearing"),
+            -received,
+            "fx_exchange",
+            code=target,
+        )
+        if fee:
+            fee_account = account
+            if payload.fee_account_id:
+                fee_account = user_account(
+                    connection,
+                    payload.fee_account_id,
+                    writable=payload.fee_account_id not in archived_ids,
+                )
+            if fee_account.kind not in ASSET_KINDS:
+                raise LedgerError("invalid_account_kind")
+            fee_code = fee_account.currency_code
+            line(fee_account.id, -fee, "fee", code=fee_code)
+            line(
+                system_account(connection, fee_code, "fees"),
+                fee,
+                "fee",
+                "fees",
+                code=fee_code,
+            )
     elif kind == "loan_draw":
         line(account.id, amount, "debt_draw")
         line(related.id, -amount, "debt_draw")
@@ -592,6 +685,76 @@ def generate_lines(
             else:
                 category_line("interest", paid_interest, "interest_payment")
     return lines
+
+
+def preview_exchange(engine, payload: EventInput, event_id=None, confirmed=False):
+    if payload.type != "exchange":
+        raise LedgerError("exchange_required")
+    # generate_lines uses the same validation as posting. Its temporary system
+    # accounts are rolled back and never become part of the ledger.
+    with immediate_transaction(engine) as connection:
+        changes = defaultdict(int)
+        permitted = frozenset()
+        if event_id is not None:
+            original = require_event(connection, event_id)
+            permitted = correction_accounts(connection, original, payload, confirmed)
+            if not connection.scalar(
+                select(events.c.id).where(events.c.reversal_of == event_id)
+            ):
+                for account_id, amount in connection.execute(
+                    select(
+                        journal_lines.c.account_id, journal_lines.c.amount_minor
+                    ).where(
+                        journal_lines.c.event_id == event_id,
+                        original.effective_date <= payload.effective_date,
+                    )
+                ):
+                    changes[account_id] -= amount
+        for line in generate_lines(connection, payload, archived_ids=permitted):
+            changes[line["account_id"]] += line["amount_minor"]
+        source = user_account(connection, payload.account_id)
+        target = user_account(connection, payload.related_account_id)
+        fee_account = user_account(connection, payload.fee_account_id or source.id)
+        balances = []
+        for account in {row.id: row for row in (source, target, fee_account)}.values():
+            before = signed_balance(connection, account.id, payload.effective_date)
+            delta = changes[account.id]
+            balances.append(
+                {
+                    "account_id": account.id,
+                    "name": account.name,
+                    "currency_code": account.currency_code,
+                    "before_minor": str(before),
+                    "change_minor": str(delta),
+                    "after_minor": str(before + delta),
+                }
+            )
+        amount = parse_minor(payload.amount_minor)
+        received = parse_minor(payload.received_minor)
+        fee = parse_minor(payload.fee_minor) if payload.fee_minor is not None else None
+        exponent = (
+            currency_record(connection, source.currency_code).exponent
+            - currency_record(connection, target.currency_code).exponent
+        )
+        with localcontext(DECIMAL_CONTEXT):
+            ratio = Decimal(received).scaleb(exponent) / amount
+            actual = format(ratio, "f")
+            effective = None
+            if fee is not None and fee_account.id in (source.id, target.id):
+                paid = amount + (fee if fee_account.id == source.id else 0)
+                credit = received - (fee if fee_account.id == target.id else 0)
+                effective = format(Decimal(credit).scaleb(exponent) / paid, "f")
+        connection.rollback()
+        return ExchangePreview(
+            effective_date=payload.effective_date,
+            from_currency=source.currency_code,
+            to_currency=target.currency_code,
+            actual_rate=actual,
+            effective_rate=effective,
+            fee_status="unknown" if fee is None else "explicit" if fee else "none",
+            fee_currency=fee_account.currency_code if fee else None,
+            balances=balances,
+        )
 
 
 def post_lines(connection: Connection, event_id: int, lines: list[dict]) -> None:
@@ -679,6 +842,8 @@ def create_event(
             user_account(connection, payload.account_id, writable=True)
             if payload.related_account_id:
                 user_account(connection, payload.related_account_id, writable=True)
+            if payload.fee_account_id:
+                user_account(connection, payload.fee_account_id, writable=True)
             if payload.refund_of:
                 require_event(connection, payload.refund_of)
             event_id = create_event_row(connection, payload)
@@ -772,8 +937,12 @@ def correction_accounts(
     connection: Connection, original, payload: EventInput, confirmed: bool
 ) -> frozenset[str]:
     previous = EventInput.model_validate_json(original.command)
-    old_ids = (previous.account_id, previous.related_account_id)
-    new_ids = (payload.account_id, payload.related_account_id)
+    old_ids = (
+        previous.account_id,
+        previous.related_account_id,
+        previous.fee_account_id,
+    )
+    new_ids = (payload.account_id, payload.related_account_id, payload.fee_account_id)
     if new_ids != old_ids:
         if not confirmed:
             raise LedgerError("correction_account_change_unconfirmed", 409)
@@ -889,6 +1058,13 @@ def event_query(account_id: str | None = None):
         related.c.name.label("related_account_name"),
         primary.c.currency_code.label("currency_code"),
         func.json_extract(command, "$.amount_minor").label("amount_minor"),
+        func.json_extract(command, "$.received_minor").label("received_minor"),
+        case(
+            (
+                func.json_extract(command, "$.type") == "exchange",
+                related.c.currency_code,
+            )
+        ).label("received_currency"),
         func.coalesce(
             func.json_extract(command, "$.salary_basis"),
             case(
@@ -905,7 +1081,13 @@ def event_query(account_id: str | None = None):
         ).label("salary_basis"),
     ).select_from(source)
     if account_id:
-        query = query.where(or_(primary.c.id == account_id, related.c.id == account_id))
+        query = query.where(
+            or_(
+                primary.c.id == account_id,
+                related.c.id == account_id,
+                func.json_extract(command, "$.fee_account_id") == account_id,
+            )
+        )
     return query
 
 

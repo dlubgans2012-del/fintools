@@ -5,7 +5,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../../lib/api';
 import { Button } from '../../components/ui/button';
 import { ErrorPanel, Loading } from '../../app/Status';
-import { EventForm } from './EventForm';
+import { EventForm, ExchangeReview, type ExchangePreview } from './EventForm';
 import {
   displayDate, eventLabels, formatMinor, write,
   type Account, type EventDetail, type EventSummary, type ReferenceData,
@@ -19,6 +19,7 @@ const journalRoles: Record<string, string> = {
   operating_expense: 'Расход',
   tax: 'Налог',
   refund: 'Возврат',
+  fx_exchange: 'Обмен валют',
   own_transfer: 'Внутренний перевод',
   fee: 'Комиссия',
   debt_draw: 'Получение кредита',
@@ -35,6 +36,7 @@ function amountLabel({ type, salary_basis }: EventSummary) {
     return 'Вид суммы не указан';
   }
   if (type === 'loan_payment') return 'Основной долг';
+  if (type === 'exchange') return 'Списано';
   return 'Сумма';
 }
 
@@ -48,6 +50,7 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
   refresh: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [draftPreview, setDraftPreview] = useState<ExchangePreview>();
   const [reason, setReason] = useState('');
   const submission = useSubmission();
   const actionsAllowed = enabled && !submission.busy;
@@ -61,9 +64,10 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
       </div>
       <dl className="ledger-detail-info">
         <div><dt>Дата</dt><dd>{displayDate(event.effective_date)}</dd></div>
-        {event.account_name && <div><dt>{event.type === 'transfer' ? 'Со счёта' : 'Счёт'}</dt><dd>{event.account_name}</dd></div>}
-        {event.related_account_name && <div><dt>{event.type === 'transfer' ? 'На счёт' : 'Счёт обязательств'}</dt><dd>{event.related_account_name}</dd></div>}
+        {event.account_name && <div><dt>{(event.type === 'transfer' || event.type === 'exchange') ? 'Со счёта' : 'Счёт'}</dt><dd>{event.account_name}</dd></div>}
+        {event.related_account_name && <div><dt>{(event.type === 'transfer' || event.type === 'exchange') ? 'На счёт' : 'Счёт обязательств'}</dt><dd>{event.related_account_name}</dd></div>}
         {event.currency_code && event.amount_minor !== null && <div><dt>{amountLabel(event)}</dt><dd>{displayAmount(event.amount_minor, event.currency_code)}</dd></div>}
+        {event.received_currency && event.received_minor && <div><dt>Получено</dt><dd>{displayAmount(event.received_minor, event.received_currency)}</dd></div>}
         {event.correction_reason && <div><dt>Причина исправления</dt><dd>{event.correction_reason}</dd></div>}
         {event.description && <div><dt>Примечание</dt><dd>{event.description}</dd></div>}
       </dl>
@@ -89,10 +93,16 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
           </ul>
         </details>
       )}
+      {event.status === 'draft' && draftPreview && <ExchangeReview preview={draftPreview} reference={reference} />}
       <div className="ledger-actions">
         {event.status === 'draft' && <Button disabled={!actionsAllowed} onClick={() => {
-          void submission.submit(`post-${event.id}`, () => write<EventDetail>(`/events/${event.id}/post`, 'PUT'), refresh);
-        }}>Провести черновик</Button>}
+          if (event.type === 'exchange' && event.command && !draftPreview) {
+            const command = event.command;
+            void submission.submit(`preview-${event.id}`, () => write<ExchangePreview>('/exchange-preview', 'POST', command), setDraftPreview);
+          } else {
+            void submission.submit(`post-${event.id}`, () => write<EventDetail>(`/events/${event.id}/post`, 'PUT'), refresh);
+          }
+        }}>{event.type === 'exchange' ? draftPreview ? 'Подтвердить обмен' : 'Предварительный просмотр' : 'Провести черновик'}</Button>}
         {event.status === 'posted' && event.type !== 'reversal' && !event.replaced_by && (
           <>
             <Button variant="outline" disabled={!actionsAllowed} onClick={onCorrect}>Исправить операцию</Button>
