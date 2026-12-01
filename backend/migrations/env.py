@@ -2,8 +2,8 @@ from alembic import context
 from sqlalchemy import URL
 
 from backend.config import Config
-from backend.storage.database import make_engine, migration_connection
-from backend.storage.preferences import metadata
+from backend.storage.database import immediate_transaction, make_engine
+from backend.storage.ledger import metadata
 
 
 def upgrade(connection):
@@ -23,7 +23,7 @@ elif context.is_offline_mode():
 else:
     engine = make_engine(Config())
     try:
-        with migration_connection(engine) as connection:
+        with immediate_transaction(engine) as connection:
             upgrade(connection)
     finally:
         engine.dispose()

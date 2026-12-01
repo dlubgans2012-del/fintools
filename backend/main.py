@@ -11,6 +11,8 @@ from starlette.staticfiles import StaticFiles
 
 from backend.api.routes import router
 from backend.config import ROOT, Config
+from backend.services.ledger import LedgerError
+from backend.services.money import MoneyError
 from backend.storage.database import make_engine, migrate
 from backend.storage.preferences import InvalidStoredPreferences
 
@@ -46,6 +48,14 @@ def create_app(
     )
     app.include_router(router)
 
+    @app.middleware("http")
+    async def prevent_ledger_caching(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/api/v1/ledger" or path.startswith("/api/v1/ledger/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.exception_handler(RequestValidationError)
     async def invalid_input(_: Request, error: RequestValidationError) -> JSONResponse:
         return JSONResponse(
@@ -67,6 +77,14 @@ def create_app(
             "Local settings need an explicit reset (%s)", type(error).__name__
         )
         return JSONResponse(status_code=503, content={"error": "settings_invalid"})
+
+    @app.exception_handler(LedgerError)
+    async def ledger_error(_: Request, error: LedgerError) -> JSONResponse:
+        return JSONResponse(status_code=error.status, content={"error": error.code})
+
+    @app.exception_handler(MoneyError)
+    async def money_error(_: Request, error: MoneyError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"error": str(error)})
 
     @app.exception_handler(SQLAlchemyError)
     async def storage_error(_: Request, error: SQLAlchemyError) -> JSONResponse:

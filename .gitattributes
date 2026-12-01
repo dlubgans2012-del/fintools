@@ -1,0 +1,6 @@
+# The methodology manifest verifies the exact bytes of the attachment.
+docs/financial_methodology/docs/** -text
+docs/financial_methodology/verification/** -text
+docs/financial_methodology/manifest.json -text
+
+docs/financial_methodology/docs/01_product_research.md whitespace=-blank-at-eof

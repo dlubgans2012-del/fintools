@@ -1,0 +1,199 @@
+import { ApiError, api } from '../../lib/api';
+
+export type SalaryBasis = 'gross' | 'net_only';
+export type AccountKind = 'bank' | 'cash' | 'liability';
+
+export const accountLabels: Record<AccountKind, string> = {
+  bank: 'Банковский счёт',
+  cash: 'Наличный кошелёк',
+  liability: 'Счёт обязательств',
+};
+
+export const eventLabels = {
+  opening: 'Начальный остаток',
+  salary: 'Зарплата',
+  other_income: 'Прочий доход',
+  expense: 'Расход',
+  transfer: 'Перевод между счетами',
+  loan_draw: 'Получение кредита',
+  loan_payment: 'Погашение кредита',
+  interest_payment: 'Уплата процентов',
+  interest_accrual: 'Начисление процентов',
+  refund: 'Возврат расхода',
+  reversal: 'Сторнирование',
+};
+
+export type HistoryKind = keyof typeof eventLabels;
+export type EventKind = Exclude<HistoryKind, 'reversal'>;
+
+export interface Currency {
+  code: string;
+  name: string;
+  exponent: number;
+}
+
+export interface ReferenceData {
+  base_currency: string;
+  data_mode: 'synthetic';
+  currencies: Currency[];
+  expense_categories: { code: string; name: string }[];
+}
+
+export interface Account {
+  id: string;
+  name: string;
+  kind: AccountKind;
+  currency_code: string;
+  archived_at: string | null;
+  balance_minor: string;
+  opening_status: 'unknown' | 'confirmed_zero' | 'posted';
+  opening_date: string | null;
+}
+
+export interface Snapshot {
+  as_of: string;
+  accounts: Account[];
+  balances: {
+    currency_code: string;
+    assets_minor: string;
+    liabilities_minor: string;
+    net_worth_minor: string;
+    opening_balances_complete: boolean;
+  }[];
+}
+
+export interface EventInput {
+  type: EventKind;
+  effective_date: string;
+  amount_minor: string;
+  account_id: string;
+  related_account_id?: string | null;
+  category_code?: string | null;
+  fee_minor?: string | null;
+  interest_minor?: string | null;
+  tax_minor?: string | null;
+  salary_basis?: SalaryBasis | null;
+  from_accrual?: boolean | null;
+  refund_of?: number | null;
+  description?: string | null;
+}
+
+export interface EventSummary {
+  id: number;
+  type: HistoryKind;
+  status: 'draft' | 'posted';
+  effective_date: string;
+  description: string | null;
+  correction_reason: string | null;
+  salary_basis: SalaryBasis | null;
+  reversal_of: number | null;
+  replacement_of: number | null;
+  refund_of: number | null;
+  reversed_by: number | null;
+  replaced_by: number | null;
+  account_name: string | null;
+  related_account_name: string | null;
+  currency_code: string | null;
+  amount_minor: string | null;
+}
+
+export interface EventDetail extends EventSummary {
+  command: EventInput | null;
+  recorded_at: string;
+  posted_at: string | null;
+  lines: {
+    account_id: string;
+    account_name: string;
+    currency_code: string;
+    line_no: number;
+    amount_minor: string;
+    role: string;
+    category_code: string | null;
+  }[];
+}
+
+export interface Correction {
+  reversal: EventDetail;
+  replacement: EventDetail;
+}
+
+export function write<T>(path: string, method: 'POST' | 'PUT', body?: object, key?: string) {
+  const headers: Record<string, string> = { 'X-Capital-Atlas-Data': 'synthetic' };
+  if (body) headers['Content-Type'] = 'application/json';
+  if (key) headers['Idempotency-Key'] = key;
+  return api<T>(`/ledger${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+}
+
+const errors: Record<string, string> = {
+  invalid_input: 'Проверьте заполненные поля.',
+  opening_exists: 'Для этого счёта уже записан начальный остаток. Исправьте исходную операцию в истории.',
+  invalid_debt_history: 'После изменения один из платежей превысит долг на свою дату. Сначала исправьте связанные платежи.',
+  invalid_amount: 'Проверьте сумму операции и дополнительные платежи.',
+  invalid_minor_units: 'Введите сумму в допустимом формате.',
+  int64_overflow: 'Сумма превышает допустимый предел.',
+  currency_mismatch: 'Выберите счета в одной валюте.',
+  distinct_accounts_required: 'Выберите два разных счёта.',
+  future_effective_date: 'Будущую операцию можно сохранить как черновик и провести в день операции.',
+  correction_account_change_unconfirmed: 'Подтвердите изменение счёта исходной операции.',
+  correction_currency_change: 'Валюта замены должна совпадать с валютой исходной операции.',
+  correction_after_archive: 'Выберите исходную дату или дату до архивирования счёта.',
+  opening_zero_date_mismatch: 'Укажите дату подтверждённого начального нуля, чтобы исправить его.',
+  gross_salary_tax_required: 'Укажите сумму удержаний. Если удержаний не было, введите 0.',
+  net_salary_with_tax: 'Укажите удержания только для суммы до удержаний.',
+  account_archived: 'Выбранный счёт находится в архиве.',
+  account_not_found: 'Счёт не найден.',
+  event_not_found: 'Операция не найдена.',
+  event_already_reversed: 'Операция уже сторнирована.',
+  event_already_replaced: 'Исправленная операция уже существует.',
+  event_has_refunds: 'Сначала сторнируйте связанные возвраты.',
+  principal_exceeds_debt: 'Сумма погашения превышает основной долг на эту дату.',
+  interest_exceeds_accrual: 'Сумма превышает начисленные проценты на эту дату.',
+  refund_exceeds_expense: 'Сумма больше доступного остатка для возврата.',
+  invalid_refund_source: 'Выберите проведённый расход без сторно на эту дату.',
+  invalid_date_range: 'Дата начала должна предшествовать верхней границе.',
+};
+
+export function errorMessage(error: unknown) {
+  const message = error instanceof ApiError && error.code ? errors[error.code] : undefined;
+  return message ?? 'Не удалось выполнить действие. Повторите попытку.';
+}
+
+const integerFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
+
+export function formatMinor(value: string, exponent: number, currency?: string) {
+  const minor = BigInt(value);
+  const absolute = (minor < 0n ? -minor : minor).toString().padStart(exponent + 1, '0');
+  const integer = exponent ? absolute.slice(0, -exponent) : absolute;
+  const fraction = exponent ? `,${absolute.slice(-exponent)}` : '';
+  return `${minor < 0n ? '−' : ''}${integerFormat.format(BigInt(integer))}${fraction}${currency ? ` ${currency}` : ''}`;
+}
+
+export function minorInput(value: string, exponent: number) {
+  const amount = BigInt(value);
+  const digits = (amount < 0n ? -amount : amount).toString().padStart(1 + exponent, '0');
+  const unsigned = exponent ? `${digits.slice(0, -exponent)}.${digits.slice(-exponent)}` : digits;
+  return `${amount < 0n ? '-' : ''}${unsigned}`;
+}
+
+export function parseAmount(value: string, currency: Currency) {
+  const input = value.trim();
+  if (!/^-?[0-9]{1,19}(?:[.,][0-9]{1,18})?$/.test(input)) throw new Error('Введите денежную сумму цифрами.');
+  const [integer = '', fraction = ''] = input.replace(',', '.').split('.');
+  if (fraction.length > currency.exponent) throw new Error(`Валюта ${currency.code} допускает знаков после запятой: ${currency.exponent}.`);
+  const digits = integer.replace('-', '') + fraction.padEnd(currency.exponent, '0');
+  const amount = BigInt(integer.startsWith('-') ? `-${digits}` : digits);
+  if (amount > 9223372036854775807n || amount < -9223372036854775807n) {
+    throw new Error('Сумма превышает допустимый предел.');
+  }
+  return amount.toString();
+}
+
+export function localDate() {
+  const date = new Date();
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()]
+    .map((part) => String(part).padStart(2, '0')).join('-');
+}
+
+export function displayDate(value: string) {
+  return value.split('-').reverse().join('.');
+}

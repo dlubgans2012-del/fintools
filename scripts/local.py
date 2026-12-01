@@ -58,6 +58,16 @@ def test() -> None:
         **os.environ,
         "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
     }
+    for validator in ("verify_package.py", "verify_expected_results.py"):
+        subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "docs/financial_methodology/verification" / validator),
+            ],
+            cwd=ROOT,
+            env={**env, "PYTHONIOENCODING": "utf-8"},
+            check=True,
+        )
     npm("run", "typecheck")
     npm("run", "build")
     subprocess.run(
