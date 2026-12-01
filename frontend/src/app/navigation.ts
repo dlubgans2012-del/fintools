@@ -1,5 +1,5 @@
 import {
-  ArrowLeftRight, Bot, Calculator, ChartNoAxesCombined, Coins, CreditCard, Landmark,
+  ArrowLeftRight, Bot, Calculator, ListTree, ReceiptText, ChartNoAxesCombined, Coins, CreditCard, Landmark,
   LayoutDashboard, Settings, Shield, Target, Wallet,
   type LucideIcon,
 } from 'lucide-react';
@@ -25,8 +25,9 @@ export const navigation: { label: string; items: Destination[] }[] = [
   {
     label: 'Планирование',
     items: [
+      { path: '/budget', label: 'Бюджет', icon: ReceiptText },
       { path: '/investments', label: 'Инвестиции', icon: ChartNoAxesCombined, description: 'Здесь появится инвестиционный портфель и аналитика его состава.' },
-      { path: '/passive-income', label: 'Пассивный доход', icon: Coins, description: 'Здесь появится учёт источников и график поступлений.' },
+      { path: '/passive-income', label: 'Пассивный доход', icon: Coins },
       { path: '/goals', label: 'Финансовые цели', icon: Target, description: 'Здесь можно будет задавать суммы и сроки целей и вести учёт накоплений.' },
       { path: '/risks', label: 'Риски', icon: Shield, description: 'Сценарный анализ появится после утверждения методологии.' },
     ],
@@ -42,4 +43,9 @@ export const navigation: { label: string; items: Destination[] }[] = [
 
 export const settingsDestination: Destination = { path: '/settings', label: 'Настройки', icon: Settings };
 
-export const destinations = [...navigation.flatMap((group) => group.items), settingsDestination];
+export const destinations: Destination[] = [
+  ...navigation.flatMap((group) => group.items),
+  { path: '/cash-flow/analytics', label: 'Доходы и расходы', icon: ArrowLeftRight },
+  { path: '/categories', label: 'Категории', icon: ListTree },
+  settingsDestination,
+];

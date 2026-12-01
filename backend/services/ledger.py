@@ -32,10 +32,10 @@ from backend.storage.ledger import (
 
 ASSET_KINDS = ("bank", "cash")
 USER_KINDS = (*ASSET_KINDS, "liability")
-EXPENSE_CODES = ("food", "housing", "transport", "health", "other_expense")
 
 EXTRA_FIELDS = {
-    "salary": {"tax_minor", "salary_basis"},
+    "salary": {"category_code", "tax_minor", "salary_basis", "recurrence"},
+    "other_income": {"category_code", "tax_minor", "salary_basis", "recurrence"},
     "expense": {"category_code"},
     "transfer": {"related_account_id", "fee_minor"},
     "loan_draw": {"related_account_id"},
@@ -82,6 +82,13 @@ def execute_once(connection: Connection, key: str, command: dict, perform: Calla
 
 def reference_data(engine: Engine) -> ReferenceData:
     with engine.connect() as connection:
+        category_fields = select(
+            categories.c.code,
+            categories.c.name,
+            categories.c.parent_code,
+            categories.c.archived_at,
+            categories.c.income_source,
+        ).order_by(categories.c.name, categories.c.code)
         return ReferenceData(
             currencies=connection.execute(
                 select(currencies).order_by(currencies.c.code)
@@ -89,9 +96,12 @@ def reference_data(engine: Engine) -> ReferenceData:
             .mappings()
             .all(),
             expense_categories=connection.execute(
-                select(categories.c.code, categories.c.name).where(
-                    categories.c.code.in_(EXPENSE_CODES)
-                )
+                category_fields.where(categories.c.kind == "expense")
+            )
+            .mappings()
+            .all(),
+            income_categories=connection.execute(
+                category_fields.where(categories.c.kind == "income")
             )
             .mappings()
             .all(),
@@ -250,7 +260,9 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
         openings = dict(connection.execute(active_openings()).all())
         signed = defaultdict(int)
         for account_id, amount in connection.execute(
-            select(journal_lines.c.account_id, journal_lines.c.amount_minor)
+            select(
+                journal_lines.c.account_id, func.exact_sum(journal_lines.c.amount_minor)
+            )
             .join(events)
             .join(accounts, accounts.c.id == journal_lines.c.account_id)
             .where(
@@ -258,8 +270,9 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
                 events.c.effective_date <= as_of,
                 accounts.c.kind.in_((*USER_KINDS, "interest_payable")),
             )
+            .group_by(journal_lines.c.account_id)
         ):
-            signed[account_id] += amount
+            signed[account_id] = int(amount)
 
     totals = defaultdict(lambda: [0, 0])
     visible = []
@@ -359,6 +372,7 @@ def command_values(payload: EventInput):
         "tax_minor",
         "salary_basis",
         "refund_of",
+        "recurrence",
     }
     if extra - EXTRA_FIELDS.get(payload.type, set()):
         raise LedgerError("unexpected_event_fields")
@@ -454,6 +468,7 @@ def generate_lines(
     payload: EventInput,
     *,
     archived_ids: frozenset[str] = frozenset(),
+    prior_category: str | None = None,
 ) -> list[dict]:
     require_posting_date(payload.effective_date)
     amount, fee, interest, tax = command_values(payload)
@@ -478,6 +493,23 @@ def generate_lines(
         ASSET_KINDS if kind == "transfer" else ("liability",)
     ):
         raise LedgerError("invalid_account_kind")
+
+    category = payload.category_code
+    if kind in ("salary", "other_income"):
+        category = category or ("salary" if kind == "salary" else "other")
+    if category:
+        row = (
+            connection.execute(select(categories).where(categories.c.code == category))
+            .mappings()
+            .one_or_none()
+        )
+        expected_kind = "expense" if kind == "expense" else "income"
+        if row is None or row.kind != expected_kind:
+            raise LedgerError("invalid_category")
+        if kind == "salary" and row.income_source != "active":
+            raise LedgerError("salary_category_not_active")
+        if row.archived_at and category != prior_category:
+            raise LedgerError("category_archived", 409)
 
     lines = []
 
@@ -517,13 +549,11 @@ def generate_lines(
         line(system_account(connection, currency, "opening"), -signed, "opening")
     elif kind in ("salary", "other_income"):
         line(account.id, amount - tax, "operating_income")
-        category_line(
-            "salary" if kind == "salary" else "other", -amount, "operating_income"
-        )
+        category_line(category, -amount, "operating_income")
         category_line("tax", tax, "tax")
     elif kind == "expense":
         line(account.id, -amount, "operating_expense")
-        category_line(payload.category_code, amount, "operating_expense")
+        category_line(category, amount, "operating_expense")
     elif kind == "refund":
         code = refund_category(connection, payload, amount, currency)
         line(account.id, amount, "refund")
@@ -802,10 +832,22 @@ def correct(
             replacement_id = create_event_row(
                 connection, payload, replacement_of=event_id, correction_reason=reason
             )
+            prior_category = connection.scalar(
+                select(journal_lines.c.category_code).where(
+                    journal_lines.c.event_id == event_id,
+                    journal_lines.c.role.in_(("operating_income", "operating_expense")),
+                    journal_lines.c.category_code.is_not(None),
+                )
+            )
             post_lines(
                 connection,
                 replacement_id,
-                generate_lines(connection, payload, archived_ids=archived_ids),
+                generate_lines(
+                    connection,
+                    payload,
+                    archived_ids=archived_ids,
+                    prior_category=prior_category,
+                ),
             )
             validate_debt_history(connection, reversal_id, replacement_id)
             return [reversal_id, replacement_id]

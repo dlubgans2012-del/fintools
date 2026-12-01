@@ -61,6 +61,9 @@ test('desktop navigation opens every module and supports direct reload', async (
     await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
     if (path === '/accounts' || path === '/cash-flow') {
       await expect(page.getByText('Тестовая финансовая книга')).toBeVisible();
+    } else if (path === '/passive-income') {
+      await expect(page.getByRole('region', { name: 'Фильтры аналитики' })).toBeVisible();
+      await expect(page.getByRole('heading', { name: 'В книге пока нет счетов' })).toBeVisible();
     } else {
       await expect(page.getByRole('heading', { name: 'Будущий модуль' })).toBeVisible();
     }

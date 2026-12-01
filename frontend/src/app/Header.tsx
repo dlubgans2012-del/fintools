@@ -61,7 +61,6 @@ export function Header({ label, theme, toggleTheme, disabled }: {
         </div>
 
         <div className="topbar-actions">
-          <span className="demo-badge"><span aria-hidden /> Демо</span>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon" className="icon-button theme-button" aria-label={themeLabel} disabled={disabled} onClick={toggleTheme}>

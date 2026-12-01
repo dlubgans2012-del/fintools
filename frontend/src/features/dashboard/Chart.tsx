@@ -6,10 +6,11 @@ import { useEffect, useRef } from 'react';
 
 use([AriaComponent, GridComponent, TooltipComponent, BarChart, LineChart, PieChart, CanvasRenderer]);
 
-export function Chart({ name, option, className = '' }: {
+export function Chart({ name, option, className = '', onPoint }: {
   name: string;
   option: EChartsCoreOption;
   className?: string;
+  onPoint?: (index: number, series: number) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const chart = useRef<EChartsType | null>(null);
@@ -35,6 +36,16 @@ export function Chart({ name, option, className = '' }: {
       ...option,
     }, { notMerge: true });
   }, [option, name]);
+
+  useEffect(() => {
+    const instance = chart.current;
+    if (!instance || !onPoint) return;
+    const selectPoint = (params: { dataIndex?: number; seriesIndex?: number }) => {
+      if (params.dataIndex !== undefined && params.seriesIndex !== undefined) onPoint(params.dataIndex, params.seriesIndex);
+    };
+    instance.on('click', 'series', selectPoint);
+    return () => { instance.off('click', selectPoint); };
+  }, [onPoint]);
 
   return <div ref={container} className={`chart ${className}`} role="img" aria-label={name} />;
 }

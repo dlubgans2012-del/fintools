@@ -1,5 +1,6 @@
 import { ApiError, api } from '../../lib/api';
 
+export type Recurrence = 'recurring' | 'nonrecurring';
 export type SalaryBasis = 'gross' | 'net_only';
 export type AccountKind = 'bank' | 'cash' | 'liability';
 
@@ -32,11 +33,22 @@ export interface Currency {
   exponent: number;
 }
 
+export type IncomeSource = 'active' | 'passive' | 'other' | 'unclassified';
+
+export interface LedgerCategory {
+  code: string;
+  name: string;
+  parent_code: string | null;
+  archived_at: string | null;
+  income_source: IncomeSource | null;
+}
+
 export interface ReferenceData {
   base_currency: string;
   data_mode: 'synthetic';
   currencies: Currency[];
-  expense_categories: { code: string; name: string }[];
+  expense_categories: LedgerCategory[];
+  income_categories: LedgerCategory[];
 }
 
 export interface Account {
@@ -73,6 +85,7 @@ export interface EventInput {
   interest_minor?: string | null;
   tax_minor?: string | null;
   salary_basis?: SalaryBasis | null;
+  recurrence?: Recurrence | null;
   from_accrual?: boolean | null;
   refund_of?: number | null;
   description?: string | null;
@@ -126,6 +139,20 @@ export function write<T>(path: string, method: 'POST' | 'PUT', body?: object, ke
 
 const errors: Record<string, string> = {
   invalid_input: 'Проверьте заполненные поля.',
+  invalid_category: 'Выберите категорию, подходящую для этой операции.',
+  salary_category_not_active: 'Выберите категорию активного дохода для зарплаты.',
+  category_archived: 'Категория находится в архиве. Выберите действующую категорию.',
+  invalid_category_parent: 'Выберите активную родительскую категорию того же типа.',
+  category_source_mismatch: 'Укажите источник дохода для категории доходов.',
+  overlapping_budget_categories: 'Установите план для родительской категории или для её подкатегорий.',
+  invalid_budget_category: 'Выберите категорию расходов.',
+  duplicate_budget_category: 'Для каждой категории можно задать один план за месяц.',
+  negative_budget: 'Введите неотрицательную сумму плана.',
+  previous_budget_missing: 'За предыдущий месяц нет плана в этой валюте.',
+  budget_already_exists: 'На выбранный месяц уже есть план.',
+  budget_history_read_only: 'Прошлые месяцы доступны для просмотра.',
+  invalid_budget_month: 'Выберите существующий календарный месяц.',
+
   opening_exists: 'Для этого счёта уже записан начальный остаток. Исправьте исходную операцию в истории.',
   invalid_debt_history: 'После изменения один из платежей превысит долг на свою дату. Сначала исправьте связанные платежи.',
   invalid_amount: 'Проверьте сумму операции и дополнительные платежи.',
