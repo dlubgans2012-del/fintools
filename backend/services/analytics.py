@@ -77,6 +77,41 @@ def ratio(numerator, denominator):
     )
 
 
+def report_account_scope(command, event_type, account_id):
+    # Both accounts participate in debt service, but a transfer fee
+    # belongs to the paying account. Internal transfer amounts stay outside
+    # the book's operating and financing flows.
+    return or_(
+        func.json_extract(command, "$.account_id") == account_id,
+        and_(
+            event_type.in_(("loan_draw", "loan_payment", "interest_payment")),
+            func.json_extract(command, "$.related_account_id") == account_id,
+        ),
+    )
+
+
+def first_history_date(connection, filters):
+    lines = (
+        select(func.min(events.c.effective_date))
+        .join(journal_lines)
+        .where(
+            events.c.status == "posted",
+            journal_lines.c.currency_code == filters.currency,
+        )
+    )
+    zero = select(func.min(accounts.c.opening_zero_confirmed_on)).where(
+        accounts.c.currency_code == filters.currency,
+    )
+    if filters.account:
+        lines = lines.where(
+            report_account_scope(events.c.command, events.c.type, filters.account)
+        )
+        zero = zero.where(accounts.c.id == filters.account)
+    return [
+        day for query in (lines, zero) if (day := connection.scalar(query)) is not None
+    ]
+
+
 def windows(connection, filters: Filters, today: date) -> tuple[Window, Window | None]:
     period = filters.period
     if period != "custom" and (filters.start is not None or filters.end is not None):
@@ -91,12 +126,8 @@ def windows(connection, filters: Filters, today: date) -> tuple[Window, Window |
             raise ledger.LedgerError("invalid_report_period")
         start, end, months = filters.start, filters.end, 0
     elif period == "all":
-        first = connection.scalar(
-            select(func.min(events.c.effective_date)).where(events.c.status == "posted")
-        )
-        zero = connection.scalar(select(func.min(accounts.c.opening_zero_confirmed_on)))
         return Window(
-            start=min(day for day in (first, zero, today) if day is not None), end=today
+            start=min([today, *first_history_date(connection, filters)]), end=today
         ), None
     elif period == "previous_month":
         start = calendar_month(today, -1)
@@ -138,6 +169,12 @@ def fact_rows(filters, window, catalog, measure=None):
     """One row per economically relevant journal line, using original metadata for reversals."""
     original = events.alias("reversed_event")
     raw = func.coalesce(original.c.command, events.c.command)
+    event_type = func.coalesce(original.c.type, events.c.type)
+    tax = func.json_extract(raw, "$.tax_minor")
+    # Legacy journal commands can declare withholding without a basis flag.
+    basis = func.coalesce(
+        func.json_extract(raw, "$.salary_basis"), case((tax.is_not(None), "gross"))
+    )
     income_category = journal_lines.c.category_code
     category = case(
         (
@@ -154,7 +191,7 @@ def fact_rows(filters, window, catalog, measure=None):
                 func.json_extract(raw, "$.category_code"),
                 case(
                     (
-                        func.coalesce(original.c.type, events.c.type) == "salary",
+                        event_type == "salary",
                         "salary",
                     ),
                     else_="other",
@@ -164,6 +201,9 @@ def fact_rows(filters, window, catalog, measure=None):
         else_=income_category,
     )
     category_row = ledger.categories.alias("fact_category")
+    income_source = case(
+        (event_type == "salary", "active"), else_=category_row.c.income_source
+    )
     role = journal_lines.c.role
     cash = accounts.c.kind.in_(ledger.ASSET_KINDS)
     categorized_expense = and_(income_category.is_not(None), role.in_(EXPENSE_ROLES))
@@ -191,10 +231,10 @@ def fact_rows(filters, window, catalog, measure=None):
         cash.label("cash"),
         category.label("category"),
         recognized_expense.label("expense"),
-        category_row.c.income_source,
-        func.json_extract(raw, "$.salary_basis").label("income_basis"),
+        income_source.label("income_source"),
+        basis.label("income_basis"),
         func.json_extract(raw, "$.recurrence").label("recurrence"),
-        func.json_extract(raw, "$.tax_minor").label("withheld_minor"),
+        tax.label("withheld_minor"),
     ]
     query = (
         select(*selected)
@@ -217,25 +257,12 @@ def fact_rows(filters, window, catalog, measure=None):
     )
     if filters.kind:
         query = query.where(
-            func.coalesce(original.c.type, events.c.type) == filters.kind
+            event_type == filters.kind
             if filters.kind != "reversal"
             else events.c.type == "reversal"
         )
     if filters.account:
-        match = journal_lines.alias("scope_line")
-        interest_account = f"{filters.currency}:interest:{filters.account}"
-        query = query.where(
-            or_(
-                exists(
-                    select(match.c.event_id).where(
-                        match.c.event_id == events.c.id,
-                        match.c.account_id.in_((filters.account, interest_account)),
-                    )
-                ),
-                func.json_extract(raw, "$.account_id") == filters.account,
-                func.json_extract(raw, "$.related_account_id") == filters.account,
-            )
-        )
+        query = query.where(report_account_scope(raw, event_type, filters.account))
     if filters.category:
         codes = (
             [filters.category]
@@ -265,9 +292,9 @@ def fact_rows(filters, window, catalog, measure=None):
     if measure in ("income", "passive"):
         query = query.where(recognized_income)
         if measure == "passive":
-            query = query.where(category_row.c.income_source == "passive")
+            query = query.where(income_source == "passive")
         if filters.basis == "accrual":
-            query = query.where(func.json_extract(raw, "$.salary_basis") == "gross")
+            query = query.where(basis == "gross")
     elif measure == "expense":
         query = query.where(recognized_expense)
     elif measure == "cash_flow":
@@ -293,8 +320,10 @@ class Flows:
         self.expense = defaultdict(int)
         self.passive = defaultdict(int)
         self.gross_unknown = defaultdict(int)
+        self.has_postings = False
 
     def add(self, row, basis):
+        self.has_postings = True
         amount = int(row.amount_minor)
         amounts = self.values
         if row.role == INCOME and not row.cash:
@@ -334,7 +363,7 @@ class Flows:
             if row.role == "interest_payment":
                 amounts["interest_paid"] -= amount
 
-    def metrics(self):
+    def metrics(self, has_accounts=True):
         amounts = self.values
         result = {
             name: metric(amounts[name])
@@ -401,6 +430,15 @@ class Flows:
             "passive_accrued": "passive_accrual_unavailable",
         }.items():
             result[name] = metric(status="unavailable", reason=reason)
+        if not has_accounts and not self.has_postings:
+            return {
+                key: (
+                    value
+                    if value.status == "unavailable"
+                    else metric(status="empty", reason="no_activity_scope")
+                )
+                for key, value in result.items()
+            }
         return result
 
 
@@ -644,7 +682,6 @@ def report(engine: Engine, filters: Filters):
             )
         )
         totals, monthly = monthly_report(connection, filters, window, catalog)
-        stats = totals.metrics()
         earlier = (
             monthly_report(connection, filters, previous, catalog)[0].metrics()
             if previous and has_comparable_history(connection, filters, previous.start)
@@ -663,7 +700,7 @@ def report(engine: Engine, filters: Filters):
             closing, current_accounts, allocation = capital.snapshot(
                 balances, segment.end
             )
-            flow = monthly[key].metrics()
+            flow = monthly[key].metrics(has_accounts=bool(current_accounts))
             points.append(
                 {
                     **segment.model_dump(),
@@ -685,6 +722,7 @@ def report(engine: Engine, filters: Filters):
                     },
                 }
             )
+        stats = totals.metrics(has_accounts=bool(current_accounts))
         stats.update(closing)
         stats["net_worth_change"] = difference(
             closing["net_worth"], opening["net_worth"]
@@ -736,7 +774,7 @@ def report(engine: Engine, filters: Filters):
                 )
             )
         )
-    # An empty book's balance cards stay null. Flow zero means no relevant postings in the window.
+    # Zero activity is meaningful only in a scope represented by the book.
     return {
         "filters": filters,
         "window": window,

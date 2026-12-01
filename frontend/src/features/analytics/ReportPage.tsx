@@ -62,6 +62,7 @@ const definitions: Record<string, Definition> = {
 };
 
 const reasons: Record<string, string> = {
+  no_activity_scope: 'В выбранном разрезе на эту дату нет счетов и проводок.',
   no_accounts_at_date: 'На эту дату нет счетов в выбранной валюте.',
   opening_balances_unknown: 'Начальный остаток указан не для всех счетов.',
   comparison_data_missing: 'Нет сопоставимой начальной и конечной оценки.',
@@ -269,7 +270,7 @@ export function ReportPage({ view }: { view: View }) {
         {report && <p className="analytics-help">{span(report.window)}{report.previous_window && ` · сравнение ${span(report.previous_window)}`}</p>}
         {report?.previous_window && !report.previous && <p className="analytics-help">Для сопоставимого предыдущего периода в книге недостаточно истории.</p>}
         {report?.mixed_currencies && <p className="analytics-warning" role="status">Счета ведутся в разных валютах. Общая оценка появится после подключения исторических курсов.</p>}
-        {account && <p className="analytics-help">Потоки учитывают операции, связанные со счётом. Внутренние переводы в денежный поток книги не входят.</p>}
+        {account && <p className="analytics-help">Потоки показывают долю счёта во внешних потоках книги. Комиссия относится к счёту списания, платежи по займу видны также в отчёте займа.</p>}
       </section>
       {!customValid ? <p className="action-error" role="alert">Укажите даты по порядку до сегодняшнего дня включительно.</p> :
         query.isError ? <ErrorPanel label="Не удалось рассчитать показатели." retry={() => void query.refetch()} /> :

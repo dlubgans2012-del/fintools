@@ -1,14 +1,13 @@
 import { api } from '../../lib/api';
-import type { Currency, LedgerCategory } from '../ledger/ledger';
+import { formatMinor, type Currency, type IncomeSource, type LedgerCategory } from '../ledger/ledger';
 
-export type Source = 'active' | 'passive' | 'other' | 'unclassified';
+export type Source = IncomeSource;
 export type View = 'dashboard' | 'cash-flow' | 'passive-income';
 export type Measure = 'income' | 'expense' | 'passive' | 'cash_flow' | 'asset' | 'net_worth' | 'liability' | 'principal_paid' | 'interest_paid' | 'fees';
 export type Period = 'month' | 'previous_month' | 'quarter' | 'year' | 'custom' | 'all';
 
 export interface Category extends LedgerCategory {
   kind: 'expense' | 'income';
-  income_source: Source | null;
 }
 
 export interface Metric {
@@ -119,8 +118,14 @@ export function categoryLabel(category: LedgerCategory, catalog: LedgerCategory[
   return `${parent ? `${parent.name} / ` : ''}${category.name}${category.archived_at ? ' · архив' : ''}`;
 }
 
-const percent = new Intl.NumberFormat('ru-RU', { style: 'percent', maximumFractionDigits: 2 });
-
 export function formatRate(value: string | null) {
-  return value === null ? '—' : percent.format(Number(value));
+  if (value === null) return '—';
+  const negative = value.startsWith('-');
+  const [whole = '0', fraction = ''] = value.replace(/^-/, '').split('.');
+  // Four decimal places in the ratio correspond to hundredths of a percent.
+  const scaled = BigInt(whole + fraction.padEnd(4, '0').slice(0, 4));
+  const rounded = scaled + (Number(fraction[4] ?? '0') >= 5 ? 1n : 0n);
+  const display = formatMinor((negative ? -rounded : rounded).toString(), 2)
+    .replace(/,00$/, '').replace(/(,\d)0$/, '$1');
+  return `${display} %`;
 }

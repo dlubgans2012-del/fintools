@@ -87,6 +87,7 @@ def reference_data(engine: Engine) -> ReferenceData:
             categories.c.name,
             categories.c.parent_code,
             categories.c.archived_at,
+            categories.c.income_source,
         ).order_by(categories.c.name, categories.c.code)
         return ReferenceData(
             currencies=connection.execute(
@@ -505,6 +506,8 @@ def generate_lines(
         expected_kind = "expense" if kind == "expense" else "income"
         if row is None or row.kind != expected_kind:
             raise LedgerError("invalid_category")
+        if kind == "salary" and row.income_source != "active":
+            raise LedgerError("salary_category_not_active")
         if row.archived_at and category != prior_category:
             raise LedgerError("category_archived", 409)
 

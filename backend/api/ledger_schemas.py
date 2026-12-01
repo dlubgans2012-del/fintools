@@ -106,6 +106,7 @@ class Category(BaseModel):
     name: str
     parent_code: CategoryCode | None = None
     archived_at: str | None = None
+    income_source: IncomeSource | None = None
 
 
 class ReferenceData(BaseModel):

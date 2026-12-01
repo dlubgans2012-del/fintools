@@ -33,11 +33,14 @@ export interface Currency {
   exponent: number;
 }
 
+export type IncomeSource = 'active' | 'passive' | 'other' | 'unclassified';
+
 export interface LedgerCategory {
   code: string;
   name: string;
   parent_code: string | null;
   archived_at: string | null;
+  income_source: IncomeSource | null;
 }
 
 export interface ReferenceData {
@@ -137,6 +140,7 @@ export function write<T>(path: string, method: 'POST' | 'PUT', body?: object, ke
 const errors: Record<string, string> = {
   invalid_input: 'Проверьте заполненные поля.',
   invalid_category: 'Выберите категорию, подходящую для этой операции.',
+  salary_category_not_active: 'Выберите категорию активного дохода для зарплаты.',
   category_archived: 'Категория находится в архиве. Выберите действующую категорию.',
   invalid_category_parent: 'Выберите активную родительскую категорию того же типа.',
   category_source_mismatch: 'Укажите источник дохода для категории доходов.',

@@ -24,6 +24,12 @@ async function isolatedPort() {
   return address.port;
 }
 
+function startBook(port: number, dataDir: string) {
+  return spawn('python', ['-m', 'uvicorn', 'backend.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], {
+    cwd: root, env: { ...process.env, CAPITAL_ATLAS_DATA_DIR: dataDir }, stdio: ['ignore', 'ignore', 'inherit'],
+  });
+}
+
 async function serverReady(child: ChildProcess, origin: string) {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (child.exitCode !== null || child.signalCode) throw new Error('Analytics server exited before readiness');
@@ -89,9 +95,7 @@ test('financial reports reconcile after UI posting, archive, correction and serv
   const port = await isolatedPort();
   const origin = `http://127.0.0.1:${port}`;
   const route = (path: string) => page.goto(origin + path);
-  const start = () => spawn('python', ['-m', 'uvicorn', 'backend.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], {
-    cwd: root, env: { ...process.env, CAPITAL_ATLAS_DATA_DIR: dataDir }, stdio: ['ignore', 'ignore', 'inherit'],
-  });
+  const start = () => startBook(port, dataDir);
   let child = start();
   const requests: string[] = [];
   const errors: string[] = [];
@@ -219,6 +223,115 @@ test('financial reports reconcile after UI posting, archive, correction and serv
     }
     expect(requests).toEqual([]);
     expect(errors).toEqual([]);
+  } finally {
+    await stop(child);
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
+
+test('category changes preserve posted amounts and monthly budgets copy and edit per currency', async ({ page }) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(8000);
+  const dataDir = await mkdtemp(join(tmpdir(), 'atlas-analytics-audit-'));
+  const port = await isolatedPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const child = startBook(port, dataDir);
+  const route = (path: string) => page.goto(origin + path);
+  const api = (path: string) => `${origin}/api/v1${path}`;
+  const postingHeaders = () => ({
+    'X-Capital-Atlas-Data': 'synthetic', 'Idempotency-Key': crypto.randomUUID(),
+  });
+
+  try {
+    await serverReady(child, origin);
+    await route('/categories');
+    await page.getByRole('checkbox', { name: confirmation }).check();
+    const list = page.locator('.analytics-category-group');
+    const name = 'Синтетический ремонт';
+    await page.getByLabel('Название категории').fill(name);
+    await page.getByLabel('Родительская категория').selectOption('housing');
+    await page.getByRole('button', { name: 'Создать категорию' }).click();
+    await expect(list.getByText(`Жильё / ${name}`, { exact: true })).toBeVisible();
+    const category = (await (await page.request.get(api('/analytics/categories'))).json())
+      .find((row: { name: string }) => row.name === name).code;
+    await page.getByLabel('Тип категории').selectOption('income');
+    await page.getByLabel('Название категории').fill('Доход синтетической аренды');
+    await page.getByLabel('Родительская категория').selectOption('rent');
+    await page.getByLabel('Источник дохода').selectOption('passive');
+    await page.getByRole('button', { name: 'Создать категорию' }).click();
+    await expect(list.getByText(/Аренда \/ Доход синтетической аренды.*Пассивный/)).toBeVisible();
+
+    async function ledger(path: string, data: object) {
+      const response = await page.request.post(api('/ledger' + path), { headers: postingHeaders(), data });
+      expect(response.ok(), await response.text()).toBeTruthy();
+      return response.json();
+    }
+    const usd = await ledger('/accounts', { name: 'Бюджетный USD', kind: 'bank' });
+    const vnd = await ledger('/accounts', { name: 'Контрольный VND', kind: 'bank', currency_code: 'VND' });
+    const effective_date = firstOfMonth(0);
+    await ledger('/events', { account_id: usd.id, type: 'opening', amount_minor: '200000', effective_date });
+    await ledger('/events', { account_id: usd.id, type: 'expense', amount_minor: '70000', category_code: category, effective_date });
+    await ledger('/events', { account_id: vnd.id, type: 'salary', amount_minor: '1', salary_basis: 'net_only', effective_date });
+    await ledger('/events', { account_id: vnd.id, type: 'expense', amount_minor: '9007199254740994', category_code: category, effective_date });
+
+    await page.getByRole('button', { name: `Переименовать: ${name}` }).click();
+    await page.getByLabel('Новое название').fill('Ремонт после сверки');
+    await page.getByRole('button', { name: 'Сохранить название' }).click();
+    await page.getByRole('button', { name: 'Архивировать: Ремонт после сверки' }).click();
+    await expect(list.getByText('Жильё / Ремонт после сверки', { exact: true })).toHaveCount(0);
+    await page.getByRole('checkbox', { name: 'Показывать архивные' }).check();
+    await expect(list.getByText('Жильё / Ремонт после сверки · архив', { exact: true })).toBeVisible();
+    await mkdir(screenshots, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      expect((await page.request.patch(api('/settings'), { data: { theme } })).ok()).toBeTruthy();
+      for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 720], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        await route('/categories');
+        await page.getByRole('checkbox', { name: 'Показывать архивные' }).check();
+        await expect(list.getByText('Жильё / Ремонт после сверки · архив', { exact: true })).toBeVisible();
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+        await page.screenshot({ path: join(screenshots, `integration-categories-${width}x${height}-${theme}.png`), fullPage: true });
+      }
+    }
+
+    await route('/budget');
+    const total = page.locator('.budget-fact').first();
+    await expect(total).toContainText(/Факт700,00/);
+    await page.getByRole('button', { name: 'Задать план' }).click();
+    await page.getByLabel('Общий план').fill('1000');
+    await page.getByRole('button', { name: 'Добавить строку' }).click();
+    await page.getByLabel('Категория плана 1').selectOption('housing');
+    await page.getByLabel('Сумма плана 1').fill('900');
+    await page.getByRole('button', { name: 'Сохранить бюджет' }).click();
+    await expect(total).toContainText(/Остаток300,00/);
+    await expect(total).toContainText(/Исполнение70\s*%/);
+    await expect(page.locator('.budget-lines')).toContainText(/Жильё.*Факт700,00/);
+    await page.getByRole('button', { name: 'Изменить план' }).click();
+    await page.getByLabel('Общий план').fill('600');
+    await page.getByRole('button', { name: 'Сохранить бюджет' }).click();
+    await expect(total).toContainText(/Превышение100,00/);
+    await expect(page.getByText(/Планы по категориям превышают .*300,00/)).toBeVisible();
+
+    await page.getByLabel('Месяц бюджета').fill(firstOfMonth(1).slice(0, 7));
+    await page.getByRole('button', { name: 'Скопировать предыдущий месяц' }).click();
+    await expect(total).toContainText(/План600,00/);
+    await expect(total).toContainText(/Факт0,00/);
+    await page.getByRole('button', { name: 'Изменить план' }).click();
+    await page.getByLabel('Общий план').fill('1100');
+    await page.getByRole('button', { name: 'Сохранить бюджет' }).click();
+    await expect(total).toContainText(/План1\s100,00/);
+    await page.getByLabel('Валюта бюджета').selectOption('VND');
+    await expect(page.getByText('План на этот месяц не задан.')).toBeVisible();
+    await expect(total).toContainText(/Факт0\sVND/);
+
+    await route('/cash-flow/analytics');
+    await page.getByRole('combobox', { name: 'Валюта', exact: true }).selectOption('VND');
+    await page.getByLabel('Основа доходов и расходов').selectOption('cash_received');
+    await expect(amount(page, 'expense')).toHaveText(/9\s007\s199\s254\s740\s994\sVND/);
+    await expect(amount(page, 'savings_rate')).toHaveText(/−900\s719\s925\s474\s099\s300\s%/);
+    await page.getByRole('button', { name: /Ремонт после сверки/ }).click();
+    await expect(page.locator('#analytics-detail')).toContainText(/9\s007\s199\s254\s740\s994\sVND/);
   } finally {
     await stop(child);
     await rm(dataDir, { recursive: true, force: true, maxRetries: 4 });

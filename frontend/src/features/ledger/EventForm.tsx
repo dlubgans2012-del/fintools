@@ -30,9 +30,12 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
   );
   const submission = useSubmission();
   const income = kind === 'salary' || kind === 'other_income';
-  const categoryChoices = kind === 'expense' ? reference.expense_categories : reference.income_categories;
+  const catalog = kind === 'expense' ? reference.expense_categories : reference.income_categories;
+  const categoryChoices = kind === 'salary' ? catalog.filter(({ income_source }) => income_source === 'active') : catalog;
   const originalCategory = initial?.category_code ?? (initial?.type === 'salary' ? 'salary' : initial?.type === 'other_income' ? 'other' : '');
-  const defaultCategory = initial?.type === kind ? originalCategory : kind === 'salary' ? 'salary' : '';
+  const eligibleCategories = categoryChoices.filter(({ code, archived_at }) => !archived_at || (kind === initial?.type && code === originalCategory));
+  const suggestedCategory = initial?.type === kind ? originalCategory : kind === 'salary' ? 'salary' : '';
+  const defaultCategory = eligibleCategories.some(({ code }) => code === suggestedCategory) ? suggestedCategory : '';
   function eligible(account: Account, originalId?: string | null) {
     if (correction && account.currency_code !== correction.currency_code) return false;
     return !account.archived_at || (kind === initial?.type && account.id === originalId);
@@ -126,11 +129,11 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
           <label>{kind === 'loan_payment' ? 'Основной долг' : income && salaryBasis === 'gross' ? 'Сумма до удержаний' : 'Сумма'}{currency ? ` · ${currency.code}` : ''}
             <input name="amount" inputMode="decimal" autoComplete="off" required maxLength={40} placeholder="0" defaultValue={amountValue(initial?.amount_minor)} />
           </label>
-          {(kind === 'expense' || income) && <label>Категория<select key={kind} name="category" defaultValue={defaultCategory} required={kind === 'expense'}>
-            <option value="">{income ? 'По умолчанию' : 'Выберите категорию'}</option>
-            {categoryChoices.filter(({ code, archived_at }) => !archived_at || (kind === initial?.type && code === originalCategory))
+          {(kind === 'expense' || income) && <label>Категория<select key={kind} name="category" defaultValue={defaultCategory} required={kind !== 'other_income'}>
+            <option value="">{kind === 'other_income' ? 'По умолчанию' : 'Выберите категорию'}</option>
+            {eligibleCategories
               .map(({ code, name, parent_code, archived_at }) => <option key={code} value={code}>
-                {parent_code ? `${categoryChoices.find((item) => item.code === parent_code)?.name ?? ''} / ` : ''}{name}{archived_at ? ' · архив' : ''}
+                {parent_code ? `${catalog.find((item) => item.code === parent_code)?.name ?? ''} / ` : ''}{name}{archived_at ? ' · архив' : ''}
               </option>)}
           </select></label>}
           {income && <label>Регулярность<select name="recurrence" defaultValue={initial?.recurrence ?? ''}>
