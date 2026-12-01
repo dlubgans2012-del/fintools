@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
-from sqlalchemy import exists, func, insert, or_, select, update
+from sqlalchemy import case, exists, func, insert, or_, select, update
 from sqlalchemy.engine import Connection, Engine
 
 from backend.api.ledger_schemas import (
@@ -35,7 +35,7 @@ USER_KINDS = (*ASSET_KINDS, "liability")
 EXPENSE_CODES = ("food", "housing", "transport", "health", "other_expense")
 
 EXTRA_FIELDS = {
-    "salary": {"tax_minor"},
+    "salary": {"tax_minor", "salary_basis"},
     "expense": {"category_code"},
     "transfer": {"related_account_id", "fee_minor"},
     "loan_draw": {"related_account_id"},
@@ -145,9 +145,57 @@ def archive_account(engine: Engine, account_id: str) -> Account:
         return account_view(connection, account_id)
 
 
+def active_openings():
+    reversal = events.alias("opening_reversal")
+    return select(
+        func.json_extract(events.c.command, "$.account_id").label("account_id"),
+        events.c.effective_date,
+    ).where(
+        events.c.type == "opening",
+        events.c.status == "posted",
+        ~exists(select(reversal.c.id).where(reversal.c.reversal_of == events.c.id)),
+    )
+
+
+def confirmed_initial(account, posted_on: date | None, as_of: date):
+    if posted_on is not None and posted_on <= as_of:
+        return "posted", posted_on
+    zero_on = account.opening_zero_confirmed_on
+    if zero_on is not None and zero_on <= as_of:
+        return "confirmed_zero", zero_on
+    return "unknown", None
+
+
+def confirm_opening_zero(
+    engine: Engine, account_id: str, effective_date: date
+) -> Account:
+    require_posting_date(effective_date)
+    with immediate_transaction(engine) as connection:
+        account = user_account(connection, account_id, writable=True)
+        existing = account.opening_zero_confirmed_on
+        if existing != effective_date:
+            if (
+                existing is not None
+                or connection.execute(
+                    active_openings().where(
+                        func.json_extract(events.c.command, "$.account_id")
+                        == account_id
+                    )
+                ).first()
+            ):
+                raise LedgerError("opening_exists", 409)
+            connection.execute(
+                update(accounts)
+                .where(accounts.c.id == account_id)
+                .values(opening_zero_confirmed_on=effective_date)
+            )
+        return account_view(connection, account_id)
+
+
 def account_view(connection: Connection, account_id: str) -> Account:
     account = user_account(connection, account_id)
-    balance = signed_balance(connection, account_id, date.today())
+    as_of = date.today()
+    balance = signed_balance(connection, account_id, as_of)
     if account.kind == "liability":
         payable = connection.scalar(
             select(accounts.c.id).where(
@@ -155,9 +203,22 @@ def account_view(connection: Connection, account_id: str) -> Account:
             )
         )
         if payable:
-            balance += signed_balance(connection, payable, date.today())
+            balance += signed_balance(connection, payable, as_of)
         balance = -balance
-    return Account(**account, balance_minor=str(balance))
+    opening = connection.execute(
+        active_openings().where(
+            func.json_extract(events.c.command, "$.account_id") == account_id
+        )
+    ).one_or_none()
+    status, effective_date = confirmed_initial(
+        account, opening.effective_date if opening else None, as_of
+    )
+    return Account(
+        **account,
+        balance_minor=str(balance),
+        opening_status=status,
+        opening_date=effective_date,
+    )
 
 
 def signed_balance(connection: Connection, account_id: str, as_of: date) -> int:
@@ -174,6 +235,7 @@ def signed_balance(connection: Connection, account_id: str, as_of: date) -> int:
 
 
 def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
+    as_of = min(as_of, date.today())
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN")
         rows = (
@@ -185,6 +247,7 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
             .mappings()
             .all()
         )
+        openings = dict(connection.execute(active_openings()).all())
         signed = defaultdict(int)
         for account_id, amount in connection.execute(
             select(journal_lines.c.account_id, journal_lines.c.amount_minor)
@@ -200,6 +263,7 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
 
     totals = defaultdict(lambda: [0, 0])
     visible = []
+    incomplete = set()
     for row in rows:
         if row.kind == "interest_payable":
             # Attach the accrued interest balance to the user-facing loan.
@@ -212,10 +276,17 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
         bucket = totals[row.currency_code]
         bucket[0] += max(0, balance)
         bucket[1] += max(0, -balance)
+        opening_status, opening_date = confirmed_initial(
+            row, openings.get(row.id), as_of
+        )
+        if opening_status == "unknown":
+            incomplete.add(row.currency_code)
         visible.append(
             Account(
                 **row,
                 balance_minor=str(-balance if row.kind == "liability" else balance),
+                opening_status=opening_status,
+                opening_date=opening_date,
             )
         )
     if not totals:
@@ -229,6 +300,7 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
                 "assets_minor": str(asset),
                 "liabilities_minor": str(debt),
                 "net_worth_minor": str(asset - debt),
+                "opening_balances_complete": code not in incomplete,
             }
             for code, (asset, debt) in sorted(totals.items())
         ],
@@ -285,6 +357,7 @@ def command_values(payload: EventInput):
         "interest_minor",
         "from_accrual",
         "tax_minor",
+        "salary_basis",
         "refund_of",
     }
     if extra - EXTRA_FIELDS.get(payload.type, set()):
@@ -294,6 +367,10 @@ def command_values(payload: EventInput):
         parse_minor(value) if value is not None else 0
         for value in (payload.fee_minor, payload.interest_minor, payload.tax_minor)
     ]
+    if payload.salary_basis == "net_only" and payload.tax_minor is not None:
+        raise LedgerError("net_salary_with_tax")
+    if payload.salary_basis == "gross" and payload.tax_minor is None:
+        raise LedgerError("gross_salary_tax_required")
     if min(fee, interest, tax) < 0 or (tax > 0 and tax > amount):
         raise LedgerError("invalid_amount")
     if payload.type != "opening" and (amount < 0 or (amount == 0 and not interest)):
@@ -367,14 +444,31 @@ def refund_category(
     return line.category_code
 
 
-def generate_lines(connection: Connection, payload: EventInput) -> list[dict]:
+def require_posting_date(effective_date: date) -> None:
+    if effective_date > date.today():
+        raise LedgerError("future_effective_date")
+
+
+def generate_lines(
+    connection: Connection,
+    payload: EventInput,
+    *,
+    archived_ids: frozenset[str] = frozenset(),
+) -> list[dict]:
+    require_posting_date(payload.effective_date)
     amount, fee, interest, tax = command_values(payload)
     kind = payload.type
-    account = user_account(connection, payload.account_id, writable=True)
+    account = user_account(
+        connection, payload.account_id, writable=payload.account_id not in archived_ids
+    )
     currency = account.currency_code
     related = None
     if payload.related_account_id:
-        related = user_account(connection, payload.related_account_id, writable=True)
+        related = user_account(
+            connection,
+            payload.related_account_id,
+            writable=payload.related_account_id not in archived_ids,
+        )
         if currency != related.currency_code:
             raise LedgerError("currency_mismatch")
     required_kind = ("liability",) if kind == "interest_accrual" else ASSET_KINDS
@@ -407,19 +501,14 @@ def generate_lines(connection: Connection, payload: EventInput) -> list[dict]:
         return system_account(connection, currency, f"interest:{loan.id}", loan=loan)
 
     if kind == "opening":
-        opened = events.alias("opened")
-        if connection.scalar(
-            select(opened.c.id)
-            .join(journal_lines, journal_lines.c.event_id == opened.c.id)
-            .where(
-                journal_lines.c.account_id == account.id,
-                opened.c.type == "opening",
-                opened.c.status == "posted",
-                ~exists(select(events.c.id).where(events.c.reversal_of == opened.c.id)),
+        if connection.execute(
+            active_openings().where(
+                func.json_extract(events.c.command, "$.account_id") == account.id
             )
-            .limit(1)
-        ):
+        ).first():
             raise LedgerError("opening_exists", 409)
+        if account.opening_zero_confirmed_on not in (None, payload.effective_date):
+            raise LedgerError("opening_zero_date_mismatch", 409)
         if account.kind == "liability" and amount < 0:
             raise LedgerError("invalid_amount")
         # Interpret a positive opening debt as a credit on the liability account.
@@ -525,15 +614,22 @@ def validate_debt_history(connection: Connection, *event_ids: int) -> None:
 
 
 def create_event_row(
-    connection: Connection, payload: EventInput, replacement_of=None
+    connection: Connection,
+    payload: EventInput,
+    replacement_of=None,
+    correction_reason=None,
 ) -> int:
     command_values(payload)
+    if payload.type == "salary" and payload.salary_basis is None:
+        basis = "gross" if payload.tax_minor is not None else "net_only"
+        payload = payload.model_copy(update={"salary_basis": basis})
     return connection.scalar(
         insert(events)
         .values(
             type=payload.type,
             effective_date=payload.effective_date,
             description=payload.description,
+            correction_reason=correction_reason,
             command=payload.model_dump_json(exclude_none=True),
             recorded_at=now(),
             status="draft",
@@ -561,7 +657,11 @@ def create_event(
                 validate_debt_history(connection, event_id)
             return event_id
 
-        command = {"event": payload.model_dump(mode="json"), "draft": draft}
+        event = payload.model_dump(
+            mode="json",
+            exclude={"salary_basis"} if payload.salary_basis is None else None,
+        )
+        command = {"event": event, "draft": draft}
         event_id = execute_once(connection, key, command, create)
         return event_detail(connection, event_id)
 
@@ -576,7 +676,7 @@ def post_event(engine: Engine, event_id: int) -> EventDetail:
         return event_detail(connection, event_id)
 
 
-def reverse_event(connection: Connection, event_id: int) -> int:
+def reverse_event(connection: Connection, event_id: int, reason: str) -> int:
     original = require_event(connection, event_id)
     if original.status != "posted" or original.type == "reversal":
         raise LedgerError("event_cannot_be_reversed", 409)
@@ -599,6 +699,7 @@ def reverse_event(connection: Connection, event_id: int) -> int:
             type="reversal",
             effective_date=original.effective_date,
             command="{}",
+            correction_reason=reason,
             recorded_at=now(),
             status="draft",
             reversal_of=event_id,
@@ -623,39 +724,98 @@ def reverse_event(connection: Connection, event_id: int) -> int:
     return reversal_id
 
 
-def reverse(engine: Engine, event_id: int, key: str) -> EventDetail:
+def reverse(engine: Engine, event_id: int, key: str, *, reason: str) -> EventDetail:
     with immediate_transaction(engine) as connection:
 
         def perform():
-            reversal_id = reverse_event(connection, event_id)
+            reversal_id = reverse_event(connection, event_id, reason)
             validate_debt_history(connection, reversal_id)
             return reversal_id
 
-        reversal_id = execute_once(connection, key, {"reverse": event_id}, perform)
+        reversal_id = execute_once(
+            connection, key, {"reverse": event_id, "reason": reason}, perform
+        )
         return event_detail(connection, reversal_id)
 
 
-def correct(engine: Engine, event_id: int, payload: EventInput, key: str):
+def correction_accounts(
+    connection: Connection, original, payload: EventInput, confirmed: bool
+) -> frozenset[str]:
+    previous = EventInput.model_validate_json(original.command)
+    old_ids = (previous.account_id, previous.related_account_id)
+    new_ids = (payload.account_id, payload.related_account_id)
+    if new_ids != old_ids:
+        if not confirmed:
+            raise LedgerError("correction_account_change_unconfirmed", 409)
+        old_currency = user_account(connection, previous.account_id).currency_code
+        if user_account(connection, payload.account_id).currency_code != old_currency:
+            raise LedgerError("correction_currency_change", 409)
+
+    if previous.type != payload.type:
+        return frozenset()
+
+    permitted = set()
+    for before, after in zip(old_ids, new_ids, strict=True):
+        if after is None or after != before:
+            continue
+        account = user_account(connection, after)
+        if account.archived_at:
+            archive_date = (
+                datetime.fromisoformat(account.archived_at).astimezone().date()
+            )
+            if (
+                payload.effective_date != original.effective_date
+                and payload.effective_date > archive_date
+            ):
+                raise LedgerError("correction_after_archive", 409)
+            permitted.add(after)
+    return frozenset(permitted)
+
+
+def correct(
+    engine: Engine,
+    event_id: int,
+    payload: EventInput,
+    key: str,
+    *,
+    reason: str,
+    confirm_account_change: bool = False,
+):
     with immediate_transaction(engine) as connection:
 
         def perform():
+            original = require_event(connection, event_id)
+            if original.status != "posted" or original.type == "reversal":
+                raise LedgerError("event_cannot_be_reversed", 409)
+            archived_ids = correction_accounts(
+                connection, original, payload, confirm_account_change
+            )
             reversal_id = connection.scalar(
                 select(events.c.id).where(events.c.reversal_of == event_id)
             )
             if reversal_id is None:
-                reversal_id = reverse_event(connection, event_id)
+                reversal_id = reverse_event(connection, event_id, reason)
             if connection.scalar(
                 select(events.c.id).where(events.c.replacement_of == event_id)
             ):
                 raise LedgerError("event_already_replaced", 409)
             replacement_id = create_event_row(
-                connection, payload, replacement_of=event_id
+                connection, payload, replacement_of=event_id, correction_reason=reason
             )
-            post_lines(connection, replacement_id, generate_lines(connection, payload))
+            post_lines(
+                connection,
+                replacement_id,
+                generate_lines(connection, payload, archived_ids=archived_ids),
+            )
             validate_debt_history(connection, reversal_id, replacement_id)
             return [reversal_id, replacement_id]
 
-        command = {"correct": event_id, "replacement": payload.model_dump(mode="json")}
+        command = {
+            "correct": event_id,
+            "replacement": payload.model_dump(mode="json"),
+            "reason": reason,
+            "confirm_account_change": confirm_account_change,
+        }
         reversal_id, replacement_id = execute_once(connection, key, command, perform)
         return {
             "reversal": event_detail(connection, reversal_id),
@@ -687,6 +847,20 @@ def event_query(account_id: str | None = None):
         related.c.name.label("related_account_name"),
         primary.c.currency_code.label("currency_code"),
         func.json_extract(command, "$.amount_minor").label("amount_minor"),
+        func.coalesce(
+            func.json_extract(command, "$.salary_basis"),
+            case(
+                (
+                    func.json_extract(command, "$.type") == "salary",
+                    case(
+                        (
+                            func.json_extract(command, "$.tax_minor").is_not(None),
+                            "gross",
+                        )
+                    ),
+                ),
+            ),
+        ).label("salary_basis"),
     ).select_from(source)
     if account_id:
         query = query.where(or_(primary.c.id == account_id, related.c.id == account_id))

@@ -28,8 +28,12 @@ const journalRoles: Record<string, string> = {
   interest_settlement: 'Расчёт по начисленным процентам',
 };
 
-function amountLabel(type: EventSummary['type']) {
-  if (type === 'salary') return 'До удержаний';
+function amountLabel({ type, salary_basis }: EventSummary) {
+  if (type === 'salary') {
+    if (salary_basis === 'gross') return 'До удержаний';
+    if (salary_basis === 'net_only') return 'Фактически получено';
+    return 'Вид суммы не указан';
+  }
   if (type === 'loan_payment') return 'Основной долг';
   return 'Сумма';
 }
@@ -44,6 +48,7 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
   refresh: () => void;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const [reason, setReason] = useState('');
   const submission = useSubmission();
   const actionsAllowed = enabled && !submission.busy;
   const displayAmount = (amount: string, code: string) => formatMinor(amount, reference.currencies.find((currency) => currency.code === code)!.exponent, code);
@@ -58,7 +63,8 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
         <div><dt>Дата</dt><dd>{displayDate(event.effective_date)}</dd></div>
         {event.account_name && <div><dt>{event.type === 'transfer' ? 'Со счёта' : 'Счёт'}</dt><dd>{event.account_name}</dd></div>}
         {event.related_account_name && <div><dt>{event.type === 'transfer' ? 'На счёт' : 'Счёт обязательств'}</dt><dd>{event.related_account_name}</dd></div>}
-        {event.currency_code && event.amount_minor !== null && <div><dt>{amountLabel(event.type)}</dt><dd>{displayAmount(event.amount_minor, event.currency_code)}</dd></div>}
+        {event.currency_code && event.amount_minor !== null && <div><dt>{amountLabel(event)}</dt><dd>{displayAmount(event.amount_minor, event.currency_code)}</dd></div>}
+        {event.correction_reason && <div><dt>Причина исправления</dt><dd>{event.correction_reason}</dd></div>}
         {event.description && <div><dt>Примечание</dt><dd>{event.description}</dd></div>}
       </dl>
       <div className="ledger-actions">
@@ -98,8 +104,10 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
       {confirming && !event.reversed_by && (
         <div className="ledger-actions ledger-confirm">
           <p>Остатки изменятся обратными проводками на дату исходной операции.</p>
-          <Button variant="outline" disabled={!actionsAllowed} onClick={() => {
-            void submission.submit(`reverse-${event.id}`, (key) => write<EventDetail>(`/events/${event.id}/reversal`, 'POST', undefined, key), (result) => {
+          <label className="ledger-fields">Причина сторно<input value={reason} maxLength={250} onChange={(event) => setReason(event.target.value)} /></label>
+          <Button variant="outline" disabled={!actionsAllowed || !reason.trim()} onClick={() => {
+            const body = { correction_reason: reason.trim() };
+            void submission.submit(JSON.stringify([event.id, body]), (key) => write<EventDetail>(`/events/${event.id}/reversal`, 'POST', body, key), (result) => {
               setConfirming(false);
               refresh();
               select(result.id);
@@ -192,7 +200,7 @@ export function EventHistory({ accounts, reference, enabled, refresh }: {
                       <small>{displayDate(event.effective_date)}{event.account_name && ` · ${event.account_name}`}{event.status === 'draft' ? ' · Черновик' : event.reversed_by ? ' · Сторнирована' : ''}</small>
                     </span>
                     {currency && event.amount_minor !== null && <span className="ledger-amount">{formatMinor(event.amount_minor, currency.exponent, currency.code)}
-                      {amountLabel(event.type) !== 'Сумма' && <small>{amountLabel(event.type)}</small>}
+                      {amountLabel(event) !== 'Сумма' && <small>{amountLabel(event)}</small>}
                     </span>}
                     <ChevronRight size={17} aria-hidden />
                   </button>

@@ -717,3 +717,5 @@ main:focus { outline: 0; }
 @media (max-width: 360px) {
   .ledger-fields { grid-template-columns: minmax(0, 1fr); }
 }
+
+.ledger-opening { grid-column: 2 / -1; justify-self: start; }

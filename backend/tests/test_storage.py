@@ -155,7 +155,7 @@ def test_recovers_legacy_partial_migration_without_discarding_data(
                 connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0002_ledger"
+                == "0003_ledger_integrity"
             )
     finally:
         engine.dispose()

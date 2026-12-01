@@ -47,6 +47,7 @@ accounts = Table(
     Column("currency_code", Text, ForeignKey("currencies.code"), nullable=False),
     Column("system_code", Text),
     Column("archived_at", Text),
+    Column("opening_zero_confirmed_on", Date),
     Column("created_at", Text, nullable=False),
     CheckConstraint(
         "(kind IN ('bank', 'cash', 'liability') AND system_code IS NULL) OR "
@@ -67,6 +68,7 @@ events = Table(
     Column("recorded_at", Text, nullable=False),
     Column("posted_at", Text),
     Column("description", Text),
+    Column("correction_reason", Text),
     Column("command", Text, nullable=False),
     Column("reversal_of", Integer, ForeignKey("financial_events.id"), unique=True),
     Column("replacement_of", Integer, ForeignKey("financial_events.id"), unique=True),

@@ -2,7 +2,7 @@ import { Archive, Landmark, Plus, Wallet, CreditCard } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '../../components/ui/button';
-import { accountLabels, formatMinor, write, type Account, type Currency, type ReferenceData, type Snapshot } from './ledger';
+import { accountLabels, displayDate, formatMinor, write, type Account, type Currency, type ReferenceData, type Snapshot } from './ledger';
 import { useSubmission } from './useSubmission';
 
 const accountIcons = { bank: Landmark, cash: Wallet, liability: CreditCard };
@@ -16,6 +16,7 @@ export function AccountPanel({ snapshot, reference, enabled, refresh }: {
   const [adding, setAdding] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
   const [archiving, setArchiving] = useState<string>();
+  const [confirmingZero, setConfirmingZero] = useState<string>();
   const submission = useSubmission();
   const currencyByCode = new Map<string, Currency>(reference.currencies.map((currency) => [currency.code, currency]));
   const visible = snapshot.accounts.filter((account) => showArchived || !account.archived_at);
@@ -37,6 +38,18 @@ export function AccountPanel({ snapshot, reference, enabled, refresh }: {
     });
   }
 
+  function confirmZero(event: FormEvent<HTMLFormElement>, account: Account) {
+    event.preventDefault();
+    const effective_date = new FormData(event.currentTarget).get('effective_date');
+    const body = { effective_date };
+    void submission.submit(JSON.stringify([account.id, body]), () => write<Account>(
+      `/accounts/${account.id}/opening-zero`, 'PUT', body,
+    ), () => {
+      setConfirmingZero(undefined);
+      refresh();
+    });
+  }
+
   return (
     <>
       <section className="ledger-balances" aria-label="Сверка по валютам">
@@ -45,6 +58,7 @@ export function AccountPanel({ snapshot, reference, enabled, refresh }: {
           return (
             <article className="panel ledger-balance" key={balance.currency_code}>
               <span className="ledger-currency">{balance.currency_code}</span>
+              {!balance.opening_balances_complete && <p>По журналу. Часть начальных остатков не подтверждена.</p>}
               <dl>
                 <div><dt>Активы</dt><dd>{formatMinor(balance.assets_minor, exponent)}</dd></div>
                 <div><dt>Обязательства</dt><dd>{formatMinor(balance.liabilities_minor, exponent)}</dd></div>
@@ -91,6 +105,8 @@ export function AccountPanel({ snapshot, reference, enabled, refresh }: {
                   <div className="ledger-item-name">
                     <strong>{account.name}</strong>
                     <small>{accountLabels[account.kind]} · {account.currency_code}{account.archived_at && ' · В архиве'}</small>
+                    {account.opening_status === 'unknown' && <small>Начальный остаток не подтверждён</small>}
+                    {account.opening_status === 'confirmed_zero' && account.opening_date && <small>Начальный ноль на {displayDate(account.opening_date)}</small>}
                   </div>
                   <strong className="ledger-amount" data-testid="account-balance">{formatMinor(account.balance_minor, exponent, account.currency_code)}</strong>
                   <div className="ledger-actions">
@@ -106,6 +122,20 @@ export function AccountPanel({ snapshot, reference, enabled, refresh }: {
                       </>
                     )}
                   </div>
+                  {!account.archived_at && account.opening_status === 'unknown' && (
+                    confirmingZero === account.id ? (
+                      <form className="ledger-fields ledger-opening" onSubmit={(event) => confirmZero(event, account)}>
+                        <label>Дата начального нуля<input name="effective_date" type="date" defaultValue={snapshot.as_of} max={snapshot.as_of} required /></label>
+                        <div className="ledger-actions">
+                          <Button type="submit" size="sm" disabled={!enabled || submission.busy}>Сохранить подтверждение</Button>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmingZero(undefined)}>Отмена</Button>
+                        </div>
+                      </form>
+                    ) : <Button className="ledger-opening" size="sm" variant="ghost" disabled={!enabled} onClick={() => {
+                      setConfirmingZero(account.id);
+                      submission.setError('');
+                    }}>Подтвердить начальный ноль<span className="sr-only"> для счёта {account.name}</span></Button>
+                  )}
                 </li>
               );
             })}

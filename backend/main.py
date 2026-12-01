@@ -48,6 +48,14 @@ def create_app(
     )
     app.include_router(router)
 
+    @app.middleware("http")
+    async def prevent_ledger_caching(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/api/v1/ledger" or path.startswith("/api/v1/ledger/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.exception_handler(RequestValidationError)
     async def invalid_input(_: Request, error: RequestValidationError) -> JSONResponse:
         return JSONResponse(

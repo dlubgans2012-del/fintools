@@ -1,5 +1,6 @@
 import { ApiError, api } from '../../lib/api';
 
+export type SalaryBasis = 'gross' | 'net_only';
 export type AccountKind = 'bank' | 'cash' | 'liability';
 
 export const accountLabels: Record<AccountKind, string> = {
@@ -45,6 +46,8 @@ export interface Account {
   currency_code: string;
   archived_at: string | null;
   balance_minor: string;
+  opening_status: 'unknown' | 'confirmed_zero' | 'posted';
+  opening_date: string | null;
 }
 
 export interface Snapshot {
@@ -55,6 +58,7 @@ export interface Snapshot {
     assets_minor: string;
     liabilities_minor: string;
     net_worth_minor: string;
+    opening_balances_complete: boolean;
   }[];
 }
 
@@ -68,6 +72,7 @@ export interface EventInput {
   fee_minor?: string | null;
   interest_minor?: string | null;
   tax_minor?: string | null;
+  salary_basis?: SalaryBasis | null;
   from_accrual?: boolean | null;
   refund_of?: number | null;
   description?: string | null;
@@ -79,6 +84,8 @@ export interface EventSummary {
   status: 'draft' | 'posted';
   effective_date: string;
   description: string | null;
+  correction_reason: string | null;
+  salary_basis: SalaryBasis | null;
   reversal_of: number | null;
   replacement_of: number | null;
   refund_of: number | null;
@@ -126,6 +133,13 @@ const errors: Record<string, string> = {
   int64_overflow: 'Сумма превышает допустимый предел.',
   currency_mismatch: 'Выберите счета в одной валюте.',
   distinct_accounts_required: 'Выберите два разных счёта.',
+  future_effective_date: 'Будущую операцию можно сохранить как черновик и провести в день операции.',
+  correction_account_change_unconfirmed: 'Подтвердите изменение счёта исходной операции.',
+  correction_currency_change: 'Валюта замены должна совпадать с валютой исходной операции.',
+  correction_after_archive: 'Выберите исходную дату или дату до архивирования счёта.',
+  opening_zero_date_mismatch: 'Укажите дату подтверждённого начального нуля, чтобы исправить его.',
+  gross_salary_tax_required: 'Укажите сумму удержаний. Если удержаний не было, введите 0.',
+  net_salary_with_tax: 'Укажите удержания только для суммы до удержаний.',
   account_archived: 'Выбранный счёт находится в архиве.',
   account_not_found: 'Счёт не найден.',
   event_not_found: 'Операция не найдена.',

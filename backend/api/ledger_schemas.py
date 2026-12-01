@@ -4,10 +4,12 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from backend.services.money import MINOR_PATTERN
+from backend.services.money import MAX_MINOR, MINOR_PATTERN
 
 MinorText = Annotated[str, StringConstraints(strict=True, pattern=f"^{MINOR_PATTERN}$")]
 TotalText = str  # Aggregated balances can exceed int64.
+SalaryBasis = Literal["gross", "net_only"]
+OpeningStatus = Literal["unknown", "confirmed_zero", "posted"]
 AccountKind = Literal["bank", "cash", "liability"]
 CurrencyCode = Literal["USD", "EUR", "RUB", "UZS", "THB", "VND"]
 EventKind = Literal[
@@ -52,6 +54,10 @@ class CreateAccount(Command):
     currency_code: CurrencyCode = "USD"
 
 
+class OpeningZeroInput(Command):
+    effective_date: CalendarDate
+
+
 class EventInput(Command):
     type: EventKind
     effective_date: CalendarDate
@@ -63,10 +69,25 @@ class EventInput(Command):
     interest_minor: MinorText | None = None
     from_accrual: bool | None = None
     tax_minor: MinorText | None = None
-    refund_of: Annotated[int, Field(gt=0, strict=True)] | None = None
+    salary_basis: SalaryBasis | None = None
+    refund_of: Annotated[int, Field(gt=0, le=MAX_MINOR, strict=True)] | None = None
     description: (
         Annotated[str, StringConstraints(strip_whitespace=True, max_length=250)] | None
     ) = None
+
+
+CorrectionReason = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
+]
+
+
+class ReversalInput(Command):
+    correction_reason: CorrectionReason
+
+
+class CorrectionInput(EventInput):
+    correction_reason: CorrectionReason
+    confirm_account_change: bool = False
 
 
 class Currency(BaseModel):
@@ -94,6 +115,8 @@ class Account(BaseModel):
     currency_code: CurrencyCode
     archived_at: str | None
     balance_minor: TotalText
+    opening_status: OpeningStatus
+    opening_date: date | None
 
 
 class CurrencyBalance(BaseModel):
@@ -101,6 +124,7 @@ class CurrencyBalance(BaseModel):
     assets_minor: TotalText
     liabilities_minor: TotalText
     net_worth_minor: TotalText
+    opening_balances_complete: bool
 
 
 class AccountSnapshot(BaseModel):
@@ -115,6 +139,8 @@ class EventSummary(BaseModel):
     status: EventStatus
     effective_date: date
     description: str | None
+    correction_reason: str | None
+    salary_basis: SalaryBasis | None
     reversal_of: int | None
     replacement_of: int | None
     refund_of: int | None

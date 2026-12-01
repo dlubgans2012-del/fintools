@@ -247,7 +247,7 @@ def test_ACC005_refund_reduces_expense_and_cannot_be_doubled(engine):
     assert statement(engine) == (expected["earned_income"], expected["net_expense"])
     with pytest.raises(ledger.LedgerError, match="refund_exceeds_expense"):
         event(engine, "refund", cash, "61", refund_of=expense.id)
-    ledger.reverse(engine, refund.id, "reverse-refund")
+    ledger.reverse(engine, refund.id, "reverse-refund", reason="Проверка исправления")
     assert statement(engine)[1] == data["original_expense"]
     event(engine, "refund", cash, data["original_expense"], refund_of=expense.id)
     assert statement(engine) == ("0", "0")
@@ -522,7 +522,9 @@ def test_concurrent_exactly_once_and_distinct_reversal_keys(engine):
     def reverse(number):
         gate.wait(timeout=10)
         try:
-            return ledger.reverse(engine, ids[0], f"reverse-{number}").id
+            return ledger.reverse(
+                engine, ids[0], f"reverse-{number}", reason="Проверка исправления"
+            ).id
         except ledger.LedgerError as error:
             return error.code
 
@@ -571,21 +573,30 @@ def test_correction_atomicity_reversal_links_and_history(engine):
     draw = event(engine, "loan_draw", cash, "100", debt)
     event(engine, "loan_payment", cash, "80", debt, day="2025-01-02")
     with pytest.raises(ledger.LedgerError, match="invalid_debt_history"):
-        ledger.reverse(engine, draw.id, "invalid")
+        ledger.reverse(engine, draw.id, "invalid", reason="Проверка исправления")
     replacement = EventInput.model_validate(
         draw.command.model_dump() | {"amount_minor": "50"}
     )
     with pytest.raises(ledger.LedgerError, match="invalid_debt_history"):
-        ledger.correct(engine, draw.id, replacement, "correct")
+        ledger.correct(
+            engine, draw.id, replacement, "correct", reason="Проверка исправления"
+        )
     assert ledger.read_event(engine, draw.id).reversed_by is None
     assert snapshot(engine)[0] == {cash: "20", debt: "20"}
     replacement = replacement.model_copy(update={"amount_minor": "90"})
-    result = ledger.correct(engine, draw.id, replacement, "correct")
+    result = ledger.correct(
+        engine, draw.id, replacement, "correct", reason="Проверка исправления"
+    )
     assert (
         result["reversal"].reversal_of == draw.id
         and result["replacement"].replacement_of == draw.id
     )
-    assert ledger.correct(engine, draw.id, replacement, "correct") == result
+    assert (
+        ledger.correct(
+            engine, draw.id, replacement, "correct", reason="Проверка исправления"
+        )
+        == result
+    )
     assert snapshot(engine)[0] == {cash: "10", debt: "10"}
 
 
@@ -620,7 +631,7 @@ def test_migration_of_versioned_settings_is_transactional(tmp_path, monkeypatch)
                 connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0002_ledger"
+                == "0003_ledger_integrity"
             )
             assert connection.execute(text("PRAGMA foreign_key_check")).first() is None
     finally:
@@ -645,7 +656,9 @@ def test_history_matches_related_accounts_without_lines_and_their_reversals(engi
     cash, debt = account(engine, "Банк"), account(engine, "Долг", "liability")
     interest = event(engine, "interest_payment", cash, "50", debt)
     assert {line.account_id for line in interest.lines}.isdisjoint({debt})
-    reversal = ledger.reverse(engine, interest.id, "reverse-interest")
+    reversal = ledger.reverse(
+        engine, interest.id, "reverse-interest", reason="Проверка исправления"
+    )
     assert [row.id for row in ledger.event_history(engine, account_id=debt)] == [
         reversal.id,
         interest.id,

@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from sqlalchemy.engine import Engine
 
 from backend.api.ledger_schemas import (
@@ -10,14 +10,18 @@ from backend.api.ledger_schemas import (
     AccountSnapshot,
     CalendarDate,
     Correction,
+    CorrectionInput,
     CreateAccount,
     EventDetail,
     EventInput,
     EventSummary,
     HistoryKind,
+    OpeningZeroInput,
     ReferenceData,
+    ReversalInput,
 )
 from backend.services import ledger
+from backend.services.money import MAX_MINOR
 
 router = APIRouter(prefix="/ledger", tags=["ledger"])
 
@@ -34,6 +38,7 @@ def synthetic_only(
 
 LocalEngine = Annotated[Engine, Depends(get_engine)]
 Synthetic = Depends(synthetic_only)
+EventId = Annotated[int, Path(gt=0, le=MAX_MINOR)]
 RequestKey = Annotated[
     str,
     Header(
@@ -67,6 +72,15 @@ def archive_account(account_id: AccountId, engine: LocalEngine):
     return ledger.archive_account(engine, account_id)
 
 
+@router.put(
+    "/accounts/{account_id}/opening-zero",
+    response_model=Account,
+    dependencies=[Synthetic],
+)
+def confirm_zero(account_id: AccountId, payload: OpeningZeroInput, engine: LocalEngine):
+    return ledger.confirm_opening_zero(engine, account_id, payload.effective_date)
+
+
 @router.get("/events", response_model=list[EventSummary])
 def events(
     engine: LocalEngine,
@@ -75,7 +89,7 @@ def events(
     end_exclusive: CalendarDate | None = None,
     type: HistoryKind | None = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_MINOR)] = 0,
 ):
     return ledger.event_history(
         engine,
@@ -89,7 +103,7 @@ def events(
 
 
 @router.get("/events/{event_id}", response_model=EventDetail)
-def event(event_id: int, engine: LocalEngine):
+def event(event_id: EventId, engine: LocalEngine):
     return ledger.read_event(engine, event_id)
 
 
@@ -103,19 +117,33 @@ def create_event(
 @router.put(
     "/events/{event_id}/post", response_model=EventDetail, dependencies=[Synthetic]
 )
-def post_event(event_id: int, engine: LocalEngine):
+def post_event(event_id: EventId, engine: LocalEngine):
     return ledger.post_event(engine, event_id)
 
 
 @router.post(
     "/events/{event_id}/reversal", response_model=EventDetail, dependencies=[Synthetic]
 )
-def reverse(event_id: int, engine: LocalEngine, key: RequestKey):
-    return ledger.reverse(engine, event_id, key)
+def reverse(
+    event_id: EventId, payload: ReversalInput, engine: LocalEngine, key: RequestKey
+):
+    return ledger.reverse(engine, event_id, key, reason=payload.correction_reason)
 
 
 @router.post(
     "/events/{event_id}/correction", response_model=Correction, dependencies=[Synthetic]
 )
-def correct(event_id: int, payload: EventInput, engine: LocalEngine, key: RequestKey):
-    return ledger.correct(engine, event_id, payload, key)
+def correct(
+    event_id: EventId, payload: CorrectionInput, engine: LocalEngine, key: RequestKey
+):
+    replacement = EventInput.model_validate(
+        payload.model_dump(exclude={"correction_reason", "confirm_account_change"})
+    )
+    return ledger.correct(
+        engine,
+        event_id,
+        replacement,
+        key,
+        reason=payload.correction_reason,
+        confirm_account_change=payload.confirm_account_change,
+    )

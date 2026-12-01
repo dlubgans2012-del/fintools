@@ -92,6 +92,7 @@ test('users reconcile an opening balance, salary, expense, transfer and loan thr
   const correction = page.locator('form.ledger-form');
   await expect(correction.locator('input[name=amount]')).toHaveValue('148.00');
   await correction.locator('input[name=amount]').fill('150.00');
+  await correction.getByLabel('Причина исправления').fill('Уточнена сумма');
   await correction.getByRole('button', { name: 'Сохранить исправление' }).click();
   await expect(page.getByRole('button', { name: `Исправленная запись для № ${expense}` })).toBeVisible();
   await navigation(page).getByRole('link', { name: 'Счета' }).click();
@@ -134,4 +135,39 @@ test.describe('mobile ledger', () => {
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: `${screenshots}/ledger-mobile-light-accounts.png`, fullPage: true, animations: 'disabled' });
   });
+});
+
+test('keeps an archived expense on its original account during correction', async ({ page, request }) => {
+  await request.patch('/api/v1/settings', { data: { theme: 'dark', sidebar_collapsed: false } });
+  await page.goto('/accounts');
+  await mode(page).check();
+  await addAccount(page, 'Банк Архивный', 'bank');
+  await addAccount(page, 'Кошелёк Контроль', 'cash');
+  await navigation(page).getByRole('link', { name: 'Операции' }).click();
+  await addEvent(page, 'opening', '1000.00', 'Банк Архивный · USD');
+  await addEvent(page, 'opening', '300.00', 'Кошелёк Контроль · USD');
+  const id = await addEvent(page, 'expense', '149.75', 'Банк Архивный · USD', { category: 'food' });
+
+  await navigation(page).getByRole('link', { name: 'Счета' }).click();
+  await page.getByRole('button', { name: 'Архивировать счёт Банк Архивный' }).click();
+  await page.getByRole('button', { name: 'Подтвердить архивирование' }).click();
+  await expect(accountRow(page, 'Банк Архивный')).toHaveCount(0);
+  await page.goto(`/cash-flow?event=${id}`);
+  await page.getByRole('button', { name: 'Исправить операцию' }).click();
+  const form = page.locator('form.ledger-form');
+  await expect(form.getByRole('combobox', { name: 'Счёт', exact: true }).locator('option:checked')).toContainText('Банк Архивный');
+  await form.getByLabel('Причина исправления').fill('Ошибка суммы');
+  await form.locator('input[name=amount]').fill('148.75');
+  const response = page.waitForResponse((r) => r.url().endsWith(`/ledger/events/${id}/correction`));
+  await form.getByRole('button', { name: 'Сохранить исправление' }).click();
+  const corrected = await response;
+  expect(corrected.ok(), await corrected.text()).toBeTruthy();
+  const { reversal, replacement } = await corrected.json();
+  expect(reversal.lines.find((line: { account_name: string }) => line.account_name === 'Банк Архивный').amount_minor).toBe('14975');
+  expect(replacement.lines.find((line: { account_name: string }) => line.account_name === 'Банк Архивный').amount_minor).toBe('-14875');
+  expect(replacement.lines.some((line: { account_name: string }) => line.account_name === 'Кошелёк Контроль')).toBe(false);
+  await navigation(page).getByRole('link', { name: 'Счета' }).click();
+  await page.getByRole('checkbox', { name: 'Показать архивные счета' }).check();
+  await expect(accountRow(page, 'Банк Архивный').getByTestId('account-balance')).toHaveText(/851,25\sUSD/);
+  await expect(accountRow(page, 'Кошелёк Контроль').getByTestId('account-balance')).toHaveText(/300,00\sUSD/);
 });
