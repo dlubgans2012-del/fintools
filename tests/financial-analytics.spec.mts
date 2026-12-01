@@ -52,7 +52,7 @@ async function addAccount(page: Page, name: string, kind: string) {
   await expect(page.getByText(name, { exact: true })).toBeVisible();
 }
 
-async function post(page: Page, type: string, amount: string, name: string, options: { category?: string; related?: string; fee?: string; note?: string } = {}) {
+async function post(page: Page, type: string, amount: string, name: string, options: { category?: string; related?: string; fee?: string; note?: string; date?: string } = {}) {
   await page.getByRole('button', { name: 'Добавить операцию' }).click();
   const form = page.locator('form.ledger-form');
   await form.getByLabel('Тип операции').selectOption(type);
@@ -61,6 +61,7 @@ async function post(page: Page, type: string, amount: string, name: string, opti
   if (options.category) await form.getByLabel('Категория').selectOption(options.category);
   if (options.related) await form.getByRole('combobox', { name: type === 'transfer' ? 'На счёт' : 'Счёт обязательств', exact: true }).selectOption({ label: `${options.related} · USD` });
   if (options.fee) await form.getByLabel('Комиссия').fill(options.fee);
+  if (options.date) await form.getByLabel('Дата операции').fill(options.date);
   if (options.note) await form.getByLabel('Примечание').fill(options.note);
   const request = page.waitForResponse((response) => response.url().includes('/ledger/events?draft=false') && response.request().method() === 'POST');
   await form.getByRole('button', { name: 'Провести операцию' }).click();
@@ -69,6 +70,12 @@ async function post(page: Page, type: string, amount: string, name: string, opti
   const { id } = await response.json();
   await expect(page.getByRole('heading', { name: new RegExp(`№ ${id}$`) })).toBeVisible();
   return id as number;
+}
+
+function firstOfMonth(offset: number) {
+  const today = new Date();
+  const first = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+  return `${first.getFullYear()}-${String(first.getMonth() + 1).padStart(2, '0')}-01`;
 }
 
 function amount(page: Page, key: string) {
@@ -104,9 +111,14 @@ test('financial reports reconcile after UI posting, archive, correction and serv
     await addAccount(page, wallet, 'cash');
     await addAccount(page, loan, 'liability');
     await page.getByRole('link', { name: 'Операции', exact: true }).click();
-    await post(page, 'opening', '1000', bank);
-    await post(page, 'opening', '100', wallet);
-    await post(page, 'opening', '50', loan);
+    const opening = { date: firstOfMonth(-3) };
+    await post(page, 'opening', '1000', bank, opening);
+    await post(page, 'opening', '100', wallet, opening);
+    await post(page, 'opening', '50', loan, opening);
+    await post(page, 'expense', '65', bank, { category: 'housing', date: firstOfMonth(-2) });
+    await post(page, 'salary', '100', bank, { date: firstOfMonth(-1) });
+    await post(page, 'other_income', '25', bank, { category: 'rent', date: firstOfMonth(-1) });
+    await post(page, 'expense', '60', bank, { category: 'food', date: firstOfMonth(-1) });
     await post(page, 'salary', '2500', bank, { note: 'Синтетическая зарплата' });
     const expense = await post(page, 'expense', '140', bank, { category: 'food' });
     await post(page, 'expense', '35', bank, { category: 'health' });
@@ -132,12 +144,13 @@ test('financial reports reconcile after UI posting, archive, correction and serv
     await expect(amount(page, 'net_worth')).toHaveText(/3\s428,00\sUSD/);
     await expect(amount(page, 'assets')).toHaveText(/4\s178,00\sUSD/);
     await expect(amount(page, 'liabilities')).toHaveText(/750,00\sUSD/);
-    await expect(amount(page, 'passive')).toHaveText(/65,00\sUSD/);
+    await expect(amount(page, 'passive')).toHaveText(/90,00\sUSD/);
     await route('/cash-flow/analytics');
     await page.getByLabel('Основа доходов и расходов').selectOption('cash_received');
     await expect(amount(page, 'income')).toHaveText(/2\s565,00\sUSD/);
     await expect(amount(page, 'cash_flow')).toHaveText(/3\s078,00\sUSD/);
     await expect(amount(page, 'expense')).toHaveText(/187,00\sUSD/);
+    await expect(page.getByRole('heading', { name: 'Сравнение периодов' }).locator('..')).toContainText(/Предыдущий период 125,00/);
     await page.getByRole('button', { name: /Продукты/ }).click();
     await expect(page.getByRole('heading', { name: 'Детализация · Продукты' })).toBeVisible();
     await expect(page.locator('#analytics-detail')).toContainText(/140,00\sUSD/);

@@ -596,8 +596,6 @@ def difference(current, earlier):
     if current.value is None or earlier.value is None:
         return metric(status="unavailable", reason="comparison_data_missing")
     value = int(current.value) - int(earlier.value)
-    if current.status == "provisional" or earlier.status == "provisional":
-        return metric(value, "provisional", "mixed_income_basis")
     return metric(value)
 
 
@@ -608,6 +606,26 @@ def validate_scope(connection, filters, catalog):
             raise ledger.LedgerError("currency_mismatch")
     if filters.category and filters.category not in catalog:
         raise ledger.LedgerError("category_not_found", 404)
+
+
+def has_comparable_history(connection, filters, before):
+    relevant = [journal_lines.c.currency_code == filters.currency]
+    if filters.account:
+        relevant.append(journal_lines.c.account_id == filters.account)
+    posted = (
+        select(events.c.id)
+        .join(journal_lines)
+        .where(
+            events.c.status == "posted", events.c.effective_date <= before, *relevant
+        )
+    )
+    confirmed = select(accounts.c.id).where(
+        accounts.c.currency_code == filters.currency,
+        accounts.c.opening_zero_confirmed_on <= before,
+    )
+    if filters.account:
+        confirmed = confirmed.where(accounts.c.id == filters.account)
+    return bool(connection.scalar(select(or_(exists(posted), exists(confirmed)))))
 
 
 def report(engine: Engine, filters: Filters):
@@ -629,7 +647,7 @@ def report(engine: Engine, filters: Filters):
         stats = totals.metrics()
         earlier = (
             monthly_report(connection, filters, previous, catalog)[0].metrics()
-            if previous
+            if previous and has_comparable_history(connection, filters, previous.start)
             else None
         )
         capital = Capital(connection, filters, window.start, window.end)
@@ -693,6 +711,16 @@ def report(engine: Engine, filters: Filters):
             if earlier
             else None
         )
+        if (
+            changes
+            and earlier["savings_rate"].value is not None
+            and stats["savings_rate"].value is not None
+        ):
+            with localcontext(prec=50, rounding=ROUND_HALF_EVEN):
+                change = Decimal(stats["savings_rate"].value) - Decimal(
+                    earlier["savings_rate"].value
+                )
+                changes["savings_rate"] = metric(format(change, "f"))
         has_events = bool(
             connection.scalar(
                 select(

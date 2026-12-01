@@ -8,20 +8,24 @@ import argparse
 import json
 import os
 import platform
+import socket
 import sqlite3
 import statistics
+import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
+from threading import Thread
+from time import perf_counter, sleep
 
+import uvicorn
 from fastapi.testclient import TestClient
 from sqlalchemy import insert, update
 
 from backend.api.analytics_schemas import Filters, Window
 from backend.api.ledger_schemas import CreateAccount
-from backend.config import Config
+from backend.config import ROOT, Config
 from backend.main import create_app
 from backend.services import analytics, category_catalog, ledger
 from backend.storage.database import immediate_transaction
@@ -104,7 +108,48 @@ def measure(action, repeats):
     return {"median_ms": round(statistics.median(samples), 2), "samples_ms": samples}
 
 
-def benchmark(count, repeats):
+def browser_samples(config, repeats):
+    if not (ROOT / "frontend/dist/index.html").is_file():
+        raise RuntimeError("Build the application before measuring Chromium.")
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(config), log_level="error", access_log=False)
+    )
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        thread = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                if not thread.is_alive():
+                    raise RuntimeError("Benchmark server stopped during startup.")
+                sleep(0.1)
+            else:
+                raise RuntimeError("Benchmark server startup timed out.")
+            result = subprocess.run(
+                [
+                    "node",
+                    str(ROOT / "scripts/benchmark_analytics_browser.mjs"),
+                    str(port),
+                    str(repeats),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            samples = json.loads(result.stdout)
+            return {
+                "median_ms": round(statistics.median(samples), 2),
+                "samples_ms": samples,
+            }
+        finally:
+            server.should_exit = True
+            thread.join(timeout=10)
+
+
+def benchmark(count, repeats, browser):
     today = date.today()
     window = Window(start=today - timedelta(days=364), end=today)
     filters = Filters(
@@ -112,7 +157,8 @@ def benchmark(count, repeats):
     )
     params = filters.model_dump(mode="json", exclude_none=True)
     with TemporaryDirectory(prefix="atlas-benchmark-") as temp:
-        app = create_app(Config(data_dir=Path(temp)), frontend_dir=Path(temp))
+        config = Config(data_dir=Path(temp))
+        app = create_app(config, frontend_dir=Path(temp))
         with TestClient(app, base_url="http://localhost") as client:
             engine = app.state.engine
             seed(engine, count, window)
@@ -156,7 +202,7 @@ def benchmark(count, repeats):
             sample = endpoint("/dashboard", **params)
             assert sample["metrics"]["net_worth"]["value"] is not None
             assert len(endpoint("/details/expense", **params, limit=30)["items"]) == 30
-            return {
+            measurements = {
                 "events": count,
                 "journal_lines": 2 * count,
                 "database_bytes": Config(data_dir=Path(temp))
@@ -179,9 +225,18 @@ def benchmark(count, repeats):
                 ),
             }
 
+        if browser:
+            measurements["dashboard_chromium"] = browser_samples(config, repeats)
+        return measurements
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="also measure loopback Chromium with the built frontend",
+    )
     parser.add_argument("--repeats", type=int, default=5)
     args = parser.parse_args()
     if args.repeats < 1:
@@ -196,7 +251,8 @@ def main():
                     "logical_cpus": os.cpu_count(),
                 },
                 "benchmark": [
-                    benchmark(count, args.repeats) for count in [1000, 10000, 100000]
+                    benchmark(count, args.repeats, args.browser)
+                    for count in [1000, 10000, 100000]
                 ],
             },
             indent=2,

@@ -101,7 +101,7 @@ function Kpis({ names, report, currency, onDetail, filterDescription }: {
         {result.reason && <p className="analytics-help">{reasons[result.reason]}
           {result.known_subtotal !== null && <> Подтверждённая часть {money(result.known_subtotal, currency)}.</>}
         </p>}
-        {change?.value != null && <p className="analytics-help">К предыдущему периоду {money(change.value, currency)}</p>}
+        {change?.value != null && <p className="analytics-help">{definition.rate ? `Изменение доли ${formatRate(change.value).replace(/\s?%$/, ' п.п.')}` : `К предыдущему периоду ${money(change.value, currency)}`}</p>}
         <details className="analytics-method">
           <summary><CircleHelp size={14} aria-hidden />Расчёт показателя</summary>
           <p>{definition.description}</p>
@@ -267,6 +267,7 @@ export function ReportPage({ view }: { view: View }) {
           </select></label>}
         </div>
         {report && <p className="analytics-help">{span(report.window)}{report.previous_window && ` · сравнение ${span(report.previous_window)}`}</p>}
+        {report?.previous_window && !report.previous && <p className="analytics-help">Для сопоставимого предыдущего периода в книге недостаточно истории.</p>}
         {report?.mixed_currencies && <p className="analytics-warning" role="status">Счета ведутся в разных валютах. Общая оценка появится после подключения исторических курсов.</p>}
         {account && <p className="analytics-help">Потоки учитывают операции, связанные со счётом. Внутренние переводы в денежный поток книги не входят.</p>}
       </section>

@@ -37,7 +37,6 @@ def upgrade() -> None:
         ("salary", "Заработная плата"),
         ("food", "Продукты"),
         ("tax", "Налоги"),
-        ("interest", "Проценты по кредитам"),
     ):
         op.execute(
             categories.update().where(categories.c.code == code).values(name=name)
