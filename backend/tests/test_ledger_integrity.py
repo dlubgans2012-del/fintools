@@ -537,3 +537,120 @@ def test_upgrade_populated_0002_keeps_history_and_rolls_back_added_columns(
             assert connection.execute(text("PRAGMA foreign_key_check")).all() == []
     finally:
         db.dispose()
+
+
+def test_archived_account_analytics_follow_reversal_and_replacement_dates(client):
+    source = bank(client, "Архивируемый банк")
+    wallet = bank(client, "Контрольный кошелёк")
+    euro = bank(client, "Счёт EUR", "EUR")
+    loan_response = client.post(
+        f"{BASE}/accounts",
+        headers=headers(),
+        json={"name": "Архивируемый заём", "kind": "liability", "currency_code": "USD"},
+    )
+    assert loan_response.is_success, loan_response.text
+    loan = loan_response.json()["id"]
+
+    opening = post(client, source, "opening", "100000")
+    post(client, wallet, "opening", "30000")
+    post(client, loan, "opening", "20000")
+    post(client, euro, "opening", "5000")
+    original = post(
+        client,
+        source,
+        "expense",
+        "14975",
+        effective_date="2025-01-10",
+        category_code="food",
+    )
+    original_path = f"{BASE}/events/{original['id']}"
+    replacement_payload = original["command"] | {
+        "amount_minor": "14875",
+        "effective_date": "2025-01-11",
+        "correction_reason": REASON,
+    }
+
+    def assert_balances(as_of, source_balance, usd_assets, usd_capital):
+        response = client.get(f"{BASE}/accounts", params={"as_of": as_of})
+        assert response.is_success, response.text
+        snapshot = response.json()
+        assert snapshot["as_of"] == as_of
+        assert {row["id"]: row["balance_minor"] for row in snapshot["accounts"]} == {
+            source: source_balance,
+            wallet: "30000",
+            loan: "20000",
+            euro: "5000",
+        }
+        assert {row["currency_code"]: row for row in snapshot["balances"]} == {
+            "EUR": {
+                "currency_code": "EUR",
+                "assets_minor": "5000",
+                "liabilities_minor": "0",
+                "net_worth_minor": "5000",
+                "opening_balances_complete": True,
+            },
+            "USD": {
+                "currency_code": "USD",
+                "assets_minor": usd_assets,
+                "liabilities_minor": "20000",
+                "net_worth_minor": usd_capital,
+                "opening_balances_complete": True,
+            },
+        }
+        return {row["id"]: row["archived_at"] for row in snapshot["accounts"]}
+
+    assert_balances("2025-01-09", "100000", "130000", "110000")
+    assert_balances("2025-01-10", "85025", "115025", "95025")
+    for account_id in (source, loan):
+        response = client.put(
+            f"{BASE}/accounts/{account_id}/archive", headers=SYNTHETIC
+        )
+        assert response.is_success, response.text
+    archived = assert_balances("2025-01-10", "85025", "115025", "95025")
+    assert archived[source] and archived[loan]
+    assert archived[wallet] is None and archived[euro] is None
+
+    rejected = client.post(
+        f"{original_path}/correction",
+        headers=headers(),
+        json=replacement_payload | {"account_id": wallet},
+    )
+    assert rejected.status_code == 409
+    assert rejected.json()["error"] == "correction_account_change_unconfirmed"
+    assert client.get(original_path).json()["reversed_by"] is None
+    assert_balances("2025-01-11", "85025", "115025", "95025")
+
+    response = client.post(
+        f"{original_path}/reversal",
+        headers=headers(),
+        json={"correction_reason": REASON},
+    )
+    assert response.is_success, response.text
+    reversal = response.json()
+    assert reversal["effective_date"] == "2025-01-10"
+    assert_balances("2025-01-10", "100000", "130000", "110000")
+    assert_balances("2025-01-11", "100000", "130000", "110000")
+
+    response = client.post(
+        f"{original_path}/correction",
+        headers=headers(),
+        json=replacement_payload,
+    )
+    assert response.is_success, response.text
+    result = response.json()
+    replacement = result["replacement"]
+    assert result["reversal"]["id"] == reversal["id"]
+    assert replacement["replacement_of"] == original["id"]
+    assert replacement["effective_date"] == "2025-01-11"
+    assert replacement["command"]["account_id"] == source
+    assert_balances("2025-01-10", "100000", "130000", "110000")
+    assert_balances("2025-01-11", "85125", "115125", "95125")
+
+    response = client.get(f"{BASE}/events", params={"account_id": source})
+    assert response.is_success, response.text
+    assert [row["id"] for row in response.json()] == [
+        replacement["id"],
+        reversal["id"],
+        original["id"],
+        opening["id"],
+    ]

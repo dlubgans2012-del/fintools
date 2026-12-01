@@ -171,3 +171,45 @@ test('keeps an archived expense on its original account during correction', asyn
   await expect(accountRow(page, 'Банк Архивный').getByTestId('account-balance')).toHaveText(/851,25\sUSD/);
   await expect(accountRow(page, 'Кошелёк Контроль').getByTestId('account-balance')).toHaveText(/300,00\sUSD/);
 });
+
+test('includes hidden archived accounts in totals after an expense is corrected', async ({ page }) => {
+  await page.goto('/accounts');
+  await mode(page).check();
+  await addAccount(page, 'Банк Сверка', 'bank', 'THB');
+  await addAccount(page, 'Кошелёк Сверка', 'cash', 'THB');
+  await navigation(page).getByRole('link', { name: 'Операции' }).click();
+  await addEvent(page, 'opening', '1000.00', 'Банк Сверка · THB');
+  await addEvent(page, 'opening', '300.00', 'Кошелёк Сверка · THB');
+  const id = await addEvent(page, 'expense', '149.75', 'Банк Сверка · THB', { category: 'food' });
+
+  await navigation(page).getByRole('link', { name: 'Счета' }).click();
+  const totals = page.getByRole('region', { name: 'Сверка по валютам' })
+    .getByRole('article').filter({ has: page.getByText('THB', { exact: true }) });
+  await expect(totals).toContainText(/Чистый капитал1\s150,25/);
+  await page.getByRole('button', { name: 'Архивировать счёт Банк Сверка' }).click();
+  await page.getByRole('button', { name: 'Подтвердить архивирование' }).click();
+  await expect(accountRow(page, 'Банк Сверка')).toHaveCount(0);
+  await expect(totals).toContainText(/Чистый капитал1\s150,25/);
+
+  await page.goto(`/cash-flow?event=${id}`);
+  await page.getByRole('button', { name: 'Исправить операцию' }).click();
+  const form = page.locator('form.ledger-form');
+  const source = form.getByRole('combobox', { name: 'Счёт', exact: true });
+  await expect(source.locator('option:checked')).toContainText('Банк Сверка');
+  await source.selectOption({ label: 'Кошелёк Сверка · THB' });
+  await expect(form.getByRole('checkbox', { name: 'Подтверждаю изменение счёта исходной операции' })).not.toBeChecked();
+  await expect(form.getByRole('checkbox', { name: 'Подтверждаю изменение счёта исходной операции' })).toHaveJSProperty('required', true);
+  await source.selectOption({ label: 'Банк Сверка · THB · В архиве' });
+  await expect(form.getByRole('checkbox', { name: 'Подтверждаю изменение счёта исходной операции' })).toHaveCount(0);
+  await form.getByLabel('Причина исправления').fill('Сверка суммы расхода');
+  await form.locator('input[name=amount]').fill('148.75');
+  await form.getByRole('button', { name: 'Сохранить исправление' }).click();
+  await expect(page.getByRole('button', { name: `Исправленная запись для № ${id}` })).toBeVisible();
+
+  await navigation(page).getByRole('link', { name: 'Счета' }).click();
+  await expect(accountRow(page, 'Банк Сверка')).toHaveCount(0);
+  await expect(totals).toContainText(/Чистый капитал1\s151,25/);
+  await page.getByRole('checkbox', { name: 'Показать архивные счета' }).check();
+  await expect(accountRow(page, 'Банк Сверка').getByTestId('account-balance')).toHaveText(/851,25\sTHB/);
+  await expect(accountRow(page, 'Кошелёк Сверка').getByTestId('account-balance')).toHaveText(/300,00\sTHB/);
+});
