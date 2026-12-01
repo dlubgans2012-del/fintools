@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Button } from '../../components/ui/button';
 import {
   eventLabels, localDate, minorInput, parseAmount, write,
-  type Account, type EventDetail, type EventInput, type EventKind, type ReferenceData, type Correction, type SalaryBasis,
+  type Account, type EventDetail, type EventInput, type EventKind, type ReferenceData, type Correction, type Recurrence, type SalaryBasis,
 } from './ledger';
 import { useSubmission } from './useSubmission';
 
@@ -26,9 +26,13 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
   const [selectedId, setSelectedId] = useState(initial?.account_id ?? initialAccount ?? '');
   const [selectedRelatedId, setSelectedRelatedId] = useState(initial?.related_account_id ?? '');
   const [salaryBasis, setSalaryBasis] = useState<SalaryBasis | ''>(
-    initial?.type === 'salary' ? correction?.salary_basis ?? '' : 'net_only',
+    initial && ['salary', 'other_income'].includes(initial.type) ? initial.salary_basis ?? (initial.tax_minor ? 'gross' : '') : 'net_only',
   );
   const submission = useSubmission();
+  const income = kind === 'salary' || kind === 'other_income';
+  const categoryChoices = kind === 'expense' ? reference.expense_categories : reference.income_categories;
+  const originalCategory = initial?.category_code ?? (initial?.type === 'salary' ? 'salary' : initial?.type === 'other_income' ? 'other' : '');
+  const defaultCategory = initial?.type === kind ? originalCategory : kind === 'salary' ? 'salary' : '';
   function eligible(account: Account, originalId?: string | null) {
     if (correction && account.currency_code !== correction.currency_code) return false;
     return !account.archived_at || (kind === initial?.type && account.id === originalId);
@@ -65,11 +69,12 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
         amount_minor: parseAmount(value('amount'), currency), description: value('description') || null,
       };
       if (paired.includes(kind)) body.related_account_id = selectedRelated?.id;
-      if (kind === 'expense') body.category_code = value('category');
+      if ((kind === 'expense' || income) && value('category')) body.category_code = value('category');
       if (kind === 'refund') body.refund_of = refund?.id ?? initial?.refund_of ?? Number(value('refund_of'));
       if (kind === 'transfer' && value('fee')) body.fee_minor = parseAmount(value('fee'), currency);
       if (kind === 'loan_payment' && value('interest')) body.interest_minor = parseAmount(value('interest'), currency);
-      if (kind === 'salary' && salaryBasis) {
+      if (income && value('recurrence')) body.recurrence = value('recurrence') as Recurrence;
+      if (income && salaryBasis) {
         body.salary_basis = salaryBasis;
         if (salaryBasis === 'gross') body.tax_minor = parseAmount(value('tax'), currency);
       }
@@ -111,23 +116,31 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
             </label>
           )}
           <label>Дата операции<input name="date" type="date" required defaultValue={initial?.effective_date ?? localDate()} /></label>
-          {kind === 'salary' && (
+          {income && (
             <label>Вид суммы<select required value={salaryBasis} onChange={(event) => setSalaryBasis(event.target.value as SalaryBasis)}>
               {salaryBasis === '' && <option value="">Укажите вид суммы</option>}
               <option value="net_only">Фактически получено</option>
               <option value="gross">До удержаний</option>
             </select></label>
           )}
-          <label>{kind === 'loan_payment' ? 'Основной долг' : kind === 'salary' && salaryBasis === 'gross' ? 'Сумма до удержаний' : 'Сумма'}{currency ? ` · ${currency.code}` : ''}
+          <label>{kind === 'loan_payment' ? 'Основной долг' : income && salaryBasis === 'gross' ? 'Сумма до удержаний' : 'Сумма'}{currency ? ` · ${currency.code}` : ''}
             <input name="amount" inputMode="decimal" autoComplete="off" required maxLength={40} placeholder="0" defaultValue={amountValue(initial?.amount_minor)} />
           </label>
-          {kind === 'expense' && <label>Категория<select name="category" defaultValue={initial?.category_code ?? ''} required>
-            <option value="">Выберите категорию</option>
-            {reference.expense_categories.map(({ code, name }) => <option key={code} value={code}>{name}</option>)}
+          {(kind === 'expense' || income) && <label>Категория<select key={kind} name="category" defaultValue={defaultCategory} required={kind === 'expense'}>
+            <option value="">{income ? 'По умолчанию' : 'Выберите категорию'}</option>
+            {categoryChoices.filter(({ code, archived_at }) => !archived_at || (kind === initial?.type && code === originalCategory))
+              .map(({ code, name, parent_code, archived_at }) => <option key={code} value={code}>
+                {parent_code ? `${categoryChoices.find((item) => item.code === parent_code)?.name ?? ''} / ` : ''}{name}{archived_at ? ' · архив' : ''}
+              </option>)}
+          </select></label>}
+          {income && <label>Регулярность<select name="recurrence" defaultValue={initial?.recurrence ?? ''}>
+            <option value="">Не указана</option>
+            <option value="recurring">Регулярный доход</option>
+            <option value="nonrecurring">Нерегулярный доход</option>
           </select></label>}
           {kind === 'transfer' && <label>Комиссия<input name="fee" inputMode="decimal" maxLength={40} defaultValue={amountValue(initial?.fee_minor)} /></label>}
           {kind === 'loan_payment' && <label>Проценты<input name="interest" inputMode="decimal" maxLength={40} defaultValue={amountValue(initial?.interest_minor)} /></label>}
-          {kind === 'salary' && salaryBasis === 'gross' && <label>Удержанный налог<input name="tax" inputMode="decimal" maxLength={40} required defaultValue={amountValue(initial?.tax_minor)} /></label>}
+          {income && salaryBasis === 'gross' && <label>Удержанный налог<input name="tax" inputMode="decimal" maxLength={40} required defaultValue={amountValue(initial?.tax_minor)} /></label>}
           {correction && <label>Причина исправления<input name="correction_reason" maxLength={250} required /></label>}
           {kind === 'refund' && !refund && !initial?.refund_of && <label>Номер расхода<input name="refund_of" type="number" min="1" required /></label>}
           <label>Примечание<input name="description" maxLength={250} defaultValue={initial?.description ?? ''} /></label>

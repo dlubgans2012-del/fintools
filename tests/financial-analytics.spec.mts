@@ -1,0 +1,213 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { expect, test, type Page } from '../frontend/browser-test';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const screenshots = join(root, 'artifacts', 'screenshots');
+const confirmation = 'Подтверждаю, что использую синтетические данные';
+const bank = 'Банк Атлас';
+const wallet = 'Резерв Атлас';
+const loan = 'Кредит Атлас';
+
+async function isolatedPort() {
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No loopback port assigned');
+  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  return address.port;
+}
+
+async function serverReady(child: ChildProcess, origin: string) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (child.exitCode !== null || child.signalCode) throw new Error('Analytics server exited before readiness');
+    try {
+      const response = await fetch(`${origin}/api/v1/health`, { signal: AbortSignal.timeout(400) });
+      if (response.ok) return;
+    } catch {
+      await delay(150);
+    }
+  }
+  throw new Error('Analytics server never became ready');
+}
+
+async function stop(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, 'exit');
+  child.kill();
+  await exited;
+}
+
+async function addAccount(page: Page, name: string, kind: string) {
+  await page.getByRole('button', { name: 'Добавить счёт' }).click();
+  await page.getByLabel('Название счёта').fill(name);
+  await page.getByRole('combobox', { name: 'Тип счёта' }).selectOption(kind);
+  await page.getByRole('button', { name: 'Сохранить счёт' }).click();
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
+}
+
+async function post(page: Page, type: string, amount: string, name: string, options: { category?: string; related?: string; fee?: string; note?: string } = {}) {
+  await page.getByRole('button', { name: 'Добавить операцию' }).click();
+  const form = page.locator('form.ledger-form');
+  await form.getByLabel('Тип операции').selectOption(type);
+  await form.getByRole('combobox', { name: type === 'transfer' ? 'Со счёта' : 'Счёт', exact: true }).selectOption({ label: `${name} · USD` });
+  await form.locator('input[name="amount"]').fill(amount);
+  if (options.category) await form.getByLabel('Категория').selectOption(options.category);
+  if (options.related) await form.getByRole('combobox', { name: type === 'transfer' ? 'На счёт' : 'Счёт обязательств', exact: true }).selectOption({ label: `${options.related} · USD` });
+  if (options.fee) await form.getByLabel('Комиссия').fill(options.fee);
+  if (options.note) await form.getByLabel('Примечание').fill(options.note);
+  const request = page.waitForResponse((response) => response.url().includes('/ledger/events?draft=false') && response.request().method() === 'POST');
+  await form.getByRole('button', { name: 'Провести операцию' }).click();
+  const response = await request;
+  expect(response.ok(), await response.text()).toBeTruthy();
+  const { id } = await response.json();
+  await expect(page.getByRole('heading', { name: new RegExp(`№ ${id}$`) })).toBeVisible();
+  return id as number;
+}
+
+function amount(page: Page, key: string) {
+  return page.locator(`[data-metric="${key}"]`);
+}
+
+test('financial reports reconcile after UI posting, archive, correction and server restart, across both themes', async ({ page }) => {
+  test.setTimeout(210_000);
+  page.setDefaultTimeout(8000);
+  const dataDir = await mkdtemp(join(tmpdir(), 'atlas-report-browser-'));
+  const port = await isolatedPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const route = (path: string) => page.goto(origin + path);
+  const start = () => spawn('python', ['-m', 'uvicorn', 'backend.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], {
+    cwd: root, env: { ...process.env, CAPITAL_ATLAS_DATA_DIR: dataDir }, stdio: ['ignore', 'ignore', 'inherit'],
+  });
+  let child = start();
+  const requests: string[] = [];
+  const errors: string[] = [];
+  page.on('request', (request) => { if (new URL(request.url()).origin !== origin) requests.push(request.url()); });
+  page.on('pageerror', (error) => errors.push(error.message));
+
+  try {
+    await serverReady(child, origin);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await route('/');
+    await expect(page.getByRole('img', { name: 'График чистого капитала' })).toBeVisible();
+    await page.getByRole('button', { name: 'Финансовая книга', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'В книге пока нет счетов' })).toBeVisible();
+    await page.getByRole('link', { name: 'Добавить первый счёт' }).click();
+    await page.getByRole('checkbox', { name: confirmation }).check();
+    await addAccount(page, bank, 'bank');
+    await addAccount(page, wallet, 'cash');
+    await addAccount(page, loan, 'liability');
+    await page.getByRole('link', { name: 'Операции', exact: true }).click();
+    await post(page, 'opening', '1000', bank);
+    await post(page, 'opening', '100', wallet);
+    await post(page, 'opening', '50', loan);
+    await post(page, 'salary', '2500', bank, { note: 'Синтетическая зарплата' });
+    const expense = await post(page, 'expense', '140', bank, { category: 'food' });
+    await post(page, 'expense', '35', bank, { category: 'health' });
+    await post(page, 'transfer', '100', bank, { related: wallet });
+    await post(page, 'transfer', '40', bank, { related: wallet, fee: '2' });
+    await post(page, 'loan_draw', '800', bank, { related: loan });
+    await post(page, 'loan_payment', '100', bank, { related: loan });
+    await post(page, 'interest_payment', '10', bank, { related: loan });
+    await post(page, 'other_income', '65', bank, { category: 'dividends' });
+
+    await page.getByRole('navigation', { name: 'Основная навигация' }).getByRole('link', { name: 'Бюджет' }).click();
+    await page.getByRole('button', { name: 'Задать план' }).click();
+    await page.getByLabel('Общий план').fill('200');
+    await page.getByRole('button', { name: 'Добавить строку' }).click();
+    await page.getByLabel('Категория плана 1').selectOption('food');
+    await page.getByLabel('Сумма плана 1').fill('150');
+    await page.getByRole('button', { name: 'Сохранить бюджет' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Бюджет сохранён.' })).toBeVisible();
+    await expect(page.locator('.budget-fact').first()).toContainText(/Факт187,00/);
+    await expect(page.locator('.budget-fact').first()).toContainText(/Остаток13,00/);
+
+    await route('/');
+    await expect(amount(page, 'net_worth')).toHaveText(/3\s428,00\sUSD/);
+    await expect(amount(page, 'assets')).toHaveText(/4\s178,00\sUSD/);
+    await expect(amount(page, 'liabilities')).toHaveText(/750,00\sUSD/);
+    await expect(amount(page, 'passive')).toHaveText(/65,00\sUSD/);
+    await route('/cash-flow/analytics');
+    await page.getByLabel('Основа доходов и расходов').selectOption('cash_received');
+    await expect(amount(page, 'income')).toHaveText(/2\s565,00\sUSD/);
+    await expect(amount(page, 'cash_flow')).toHaveText(/3\s078,00\sUSD/);
+    await expect(amount(page, 'expense')).toHaveText(/187,00\sUSD/);
+    await page.getByRole('button', { name: /Продукты/ }).click();
+    await expect(page.getByRole('heading', { name: 'Детализация · Продукты' })).toBeVisible();
+    await expect(page.locator('#analytics-detail')).toContainText(/140,00\sUSD/);
+    await route('/passive-income');
+    await expect(amount(page, 'passive_received')).toHaveText(/65,00\sUSD/);
+    await expect(amount(page, 'passive_share')).toHaveText(/2,53\s?%/);
+    await expect(page.getByRole('button', { name: /Дивиденды/ })).toBeVisible();
+
+    await route('/accounts');
+    await page.getByRole('button', { name: `Архивировать счёт ${bank}` }).click();
+    await page.getByRole('button', { name: 'Подтвердить архивирование' }).click();
+    await expect(page.getByText(bank, { exact: true })).toHaveCount(0);
+    await route(`/cash-flow?event=${expense}`);
+    await page.getByRole('button', { name: 'Исправить операцию' }).click();
+    const correction = page.locator('form.ledger-form');
+    const select = correction.getByRole('combobox', { name: 'Счёт', exact: true });
+    await expect(select.locator('option:checked')).toContainText(bank);
+    await select.selectOption({ label: `${wallet} · USD` });
+    await expect(correction.getByRole('checkbox', { name: 'Подтверждаю изменение счёта исходной операции' })).toBeVisible();
+    await select.selectOption({ label: `${bank} · USD · В архиве` });
+    await correction.locator('input[name="amount"]').fill('150');
+    await correction.getByLabel('Причина исправления').fill('Новая сумма синтетического расхода');
+    await correction.getByRole('button', { name: 'Сохранить исправление' }).click();
+    await expect(page.getByRole('button', { name: `Исправленная запись для № ${expense}` })).toBeVisible();
+
+    await stop(child);
+    child = start();
+    await serverReady(child, origin);
+    await route('/');
+    await expect(amount(page, 'net_worth')).toHaveText(/3\s418,00\sUSD/);
+    await expect(amount(page, 'assets')).toHaveText(/4\s168,00\sUSD/);
+    await expect(amount(page, 'liabilities')).toHaveText(/750,00\sUSD/);
+    const balances = page.getByRole('heading', { name: 'Остатки счетов' }).locator('..');
+    await expect(balances.getByRole('listitem').filter({ hasText: bank })).toContainText(/3\s928,00\sUSD/);
+    await expect(balances.getByRole('listitem').filter({ hasText: bank })).toContainText('архив');
+    await expect(balances.getByRole('listitem').filter({ hasText: wallet })).toContainText(/240,00\sUSD/);
+    await expect(balances.getByRole('listitem').filter({ hasText: loan })).toContainText(/750,00\sUSD/);
+    const result = await page.request.get(`${origin}/api/v1/analytics/dashboard?period=all&basis=cash_received`);
+    expect(result.ok()).toBeTruthy();
+    expect((await result.json()).metrics.net_worth.value).toBe('341800');
+    await route('/budget');
+    await expect(page.locator('.budget-fact').first()).toContainText(/Факт197,00/);
+    await expect(page.locator('.budget-fact').first()).toContainText(/Остаток3,00/);
+
+    await mkdir(screenshots, { recursive: true });
+    for (const theme of ['dark', 'light']) {
+      expect((await page.request.patch(`${origin}/api/v1/settings`, { data: { theme } })).ok()).toBeTruthy();
+      for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 720], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        for (const [path, key, title] of [
+          ['/', 'dashboard', 'Обзор капитала'],
+          ['/cash-flow/analytics', 'cash-flow', 'Доходы и расходы'],
+          ['/budget', 'budget', 'Бюджет'],
+          ['/passive-income', 'passive-income', 'Пассивный доход'],
+        ] as const) {
+          await route(path);
+          await expect(page.getByRole('heading', { name: title, exact: true })).toBeVisible();
+          await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+          if (key === 'cash-flow') await page.getByLabel('Основа доходов и расходов').selectOption('cash_received');
+          if (key === 'budget') await expect(page.locator('.budget-fact').first()).toContainText(/Факт197,00/);
+          else await expect(page.getByRole('img', { name: /График.*финансовой книги/ }).first()).toBeVisible();
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+          await page.screenshot({ path: join(screenshots, `analytics-${key}-${width}x${height}-${theme}.png`), fullPage: true, animations: 'disabled' });
+        }
+      }
+    }
+    expect(requests).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await stop(child);
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 4 });
+  }
+});

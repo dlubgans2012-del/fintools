@@ -4,13 +4,13 @@ from datetime import date
 
 from sqlalchemy import delete, func, insert, select
 
-from backend.api.analytics_schemas import Filters, Window
+from backend.api.analytics_schemas import Window
 from backend.services import ledger
 from backend.services.analytics import (
+    actual_expenses,
     calendar_month,
     fraction,
     month_end,
-    monthly_report,
 )
 from backend.services.category_catalog import ancestors, read_categories
 from backend.services.money import parse_minor
@@ -60,12 +60,7 @@ def budget_report(connection, month, currency, today):
     actuals = {}
     if start <= today:
         window = Window(start=start, end=min(month_end(start), today))
-        actuals = monthly_report(
-            connection,
-            Filters(currency=currency, basis="cash_received"),
-            window,
-            catalog,
-        )[0].expense
+        actuals = actual_expenses(connection, currency, window, catalog)
 
     allocated = dict.fromkeys(selected, 0)
     unplanned = {}

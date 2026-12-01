@@ -1,10 +1,10 @@
 """Exact CA-FM-1.1 reporting directly from the posted journal."""
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 
-from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy import Integer, and_, case, exists, func, or_, select
 from sqlalchemy.engine import Engine
 
 from backend.api.analytics_schemas import Filters, Metric, Window
@@ -237,9 +237,13 @@ def fact_rows(filters, window, catalog, measure=None):
             )
         )
     if filters.category:
-        codes = [
-            code for code in catalog if filters.category in ancestors(catalog, code)
-        ]
+        codes = (
+            [filters.category]
+            if filters.category_scope == "direct"
+            else [
+                code for code in catalog if filters.category in ancestors(catalog, code)
+            ]
+        )
         # Select classified lines, including the corresponding cash effects for expenses/income.
         match = journal_lines.alias("category_line")
         query = query.where(
@@ -258,12 +262,12 @@ def fact_rows(filters, window, catalog, measure=None):
                 ),
             )
         )
-    if measure == "income":
+    if measure in ("income", "passive"):
         query = query.where(recognized_income)
-    elif measure == "passive":
-        query = query.where(
-            recognized_income, category_row.c.income_source == "passive"
-        )
+        if measure == "passive":
+            query = query.where(category_row.c.income_source == "passive")
+        if filters.basis == "accrual":
+            query = query.where(func.json_extract(raw, "$.salary_basis") == "gross")
     elif measure == "expense":
         query = query.where(recognized_expense)
     elif measure == "cash_flow":
@@ -277,17 +281,9 @@ def fact_rows(filters, window, catalog, measure=None):
     return query
 
 
-def contribution(row, basis):
-    amount = row.amount_minor
-    if row.role == INCOME and not row.cash:
-        gross = -amount
-        # A reversal uses the original command. Its sign is opposite to the original line.
-        tax = int(row.withheld_minor or 0) * (1 if gross > 0 else -1)
-        recorded = gross - tax if basis == "cash_received" else gross
-        return recorded, gross - tax
-    if row.expense:
-        return (-amount if row.cash else amount), 0
-    return amount, 0
+def signed_withholding(facts):
+    tax = func.coalesce(func.cast(facts.withheld_minor, Integer), 0)
+    return case((facts.amount_minor < 0, tax), else_=-tax)
 
 
 class Flows:
@@ -296,41 +292,49 @@ class Flows:
         self.income = defaultdict(int)
         self.expense = defaultdict(int)
         self.passive = defaultdict(int)
-        self.source_unknown = defaultdict(int)
+        self.gross_unknown = defaultdict(int)
 
     def add(self, row, basis):
-        value, disposable = contribution(row, basis)
+        amount = int(row.amount_minor)
         amounts = self.values
         if row.role == INCOME and not row.cash:
-            self.income[row.category] += value
-            amounts["income"] += value
-            amounts["disposable_income"] += disposable
-            if row.income_basis != "gross":
-                self.source_unknown[row.income_source] += value
-            if row.income_source == "passive":
-                amounts["passive"] += value
+            gross = -amount
+            disposable = gross - int(row.withholding)
+            value = disposable if basis == "cash_received" else gross
+            source = row.income_source or "unclassified"
+            source_key = "passive" if source == "passive" else f"{source}_income"
+            recurrence = f"{row.recurrence or 'unknown_recurrence'}_income"
+            if source == "passive":
                 amounts["passive_received"] += disposable
-                self.passive[row.category] += value
-            amounts[f"{row.income_source or 'unclassified'}_income"] += value
-            amounts[f"{row.recurrence or 'unknown_recurrence'}_income"] += value
+            amounts["disposable_income"] += disposable
+            if basis == "accrual" and row.income_basis != "gross":
+                for key in ("income", source_key, recurrence):
+                    self.gross_unknown[key] += value
+            else:
+                self.income[row.category] += value
+                for key in ("income", source_key, recurrence):
+                    amounts[key] += value
+                if source == "passive":
+                    self.passive[row.category] += value
         if row.expense:
+            value = -amount if row.cash else amount
             amounts["expense"] += value
             self.expense[row.category] += value
             if row.role == "fee":
                 amounts["fees"] += value
         if row.cash:
             if row.role in CASH_ROLES:
-                amounts["cfo"] += row.amount_minor
+                amounts["cfo"] += amount
                 if row.role != INCOME:
-                    amounts["cash_consumption"] -= row.amount_minor
+                    amounts["cash_consumption"] -= amount
             if row.role in FINANCING:
-                amounts["cff"] += row.amount_minor
+                amounts["cff"] += amount
             if row.role == "principal_repayment":
-                amounts["principal_paid"] -= row.amount_minor
+                amounts["principal_paid"] -= amount
             if row.role == "interest_payment":
-                amounts["interest_paid"] -= row.amount_minor
+                amounts["interest_paid"] -= amount
 
-    def metrics(self, basis):
+    def metrics(self):
         amounts = self.values
         result = {
             name: metric(amounts[name])
@@ -355,27 +359,13 @@ class Flows:
                 "fees",
             )
         }
-        if basis == "accrual":
-            for name, sources in {
-                "income": tuple(self.source_unknown),
-                "active_income": ("active",),
-                "passive": ("passive",),
-                "other_income": ("other",),
-                "unclassified_income": ("unclassified", None),
-            }.items():
-                if any(self.source_unknown[source] for source in sources):
-                    result[name] = metric(
-                        amounts[name], "provisional", "mixed_income_basis"
-                    )
-            for name in (
-                "recurring_income",
-                "nonrecurring_income",
-                "unknown_recurrence_income",
-            ):
-                if any(self.source_unknown.values()) and amounts[name]:
-                    result[name] = metric(
-                        amounts[name], "provisional", "mixed_income_basis"
-                    )
+        for name, unknown in self.gross_unknown.items():
+            if unknown:
+                result[name] = metric(
+                    status="incomplete",
+                    reason="missing_gross_income",
+                    known=amounts[name],
+                )
         result["cash_flow"] = metric(amounts["cfo"] + amounts["cfi"] + amounts["cff"])
         result["savings_amount"] = metric(
             amounts["disposable_income"] - amounts["cash_consumption"]
@@ -385,13 +375,15 @@ class Flows:
             amounts["disposable_income"],
         )
         result["passive_share"] = ratio(amounts["passive"], amounts["income"])
-        if (
-            basis == "accrual"
-            and any(self.source_unknown.values())
-            and result["passive_share"].value is not None
+        if self.gross_unknown["income"]:
+            result["passive_share"] = metric(
+                status="incomplete", reason="missing_gross_income"
+            )
+        elif (
+            amounts["unclassified_income"] and result["passive_share"].value is not None
         ):
             result["passive_share"] = metric(
-                result["passive_share"].value, "provisional", "mixed_income_basis"
+                result["passive_share"].value, "provisional", "unclassified_income"
             )
         result["passive_coverage"] = ratio(
             amounts["passive_received"], amounts["cash_consumption"]
@@ -492,7 +484,7 @@ class Capital:
         visible = []
         missing_assets = missing_debt = False
         for key, row in self.accounts.items():
-            created = date.fromisoformat(row.created_at[:10])
+            created = datetime.fromisoformat(row.created_at).astimezone().date()
             first = self.first_activity.get(key, created)
             first = min(first, created, row.opening_zero_confirmed_on or created)
             if first > as_of:
@@ -543,11 +535,43 @@ class Capital:
 
 
 def monthly_report(connection, filters, window, catalog):
+    facts = fact_rows(filters, window, catalog).subquery().c
+    month = func.substr(facts.effective_date, 1, 7)
+    income = and_(facts.role == INCOME, ~facts.cash)
+    group = [
+        month.label("month"),
+        facts.role,
+        facts.cash,
+        facts.category,
+        facts.expense,
+        facts.income_source,
+        facts.income_basis,
+        facts.recurrence,
+    ]
+    sums = select(
+        *group,
+        func.exact_sum(facts.amount_minor).label("amount_minor"),
+        func.exact_sum(case((income, signed_withholding(facts)), else_=0)).label(
+            "withholding"
+        ),
+    ).group_by(*group)
     totals, monthly = Flows(), defaultdict(Flows)
-    for row in connection.execute(fact_rows(filters, window, catalog)):
+    for row in connection.execute(sums):
         totals.add(row, filters.basis)
-        monthly[row.effective_date.isoformat()[:7]].add(row, filters.basis)
+        monthly[row.month].add(row, filters.basis)
     return totals, monthly
+
+
+def actual_expenses(connection, currency, window, catalog):
+    filters = Filters(currency=currency, basis="cash_received")
+    facts = fact_rows(filters, window, catalog, "expense").subquery()
+    expense = case((facts.c.cash, -facts.c.amount_minor), else_=facts.c.amount_minor)
+    return {
+        category: int(value)
+        for category, value in connection.execute(
+            select(facts.c.category, func.exact_sum(expense)).group_by(facts.c.category)
+        )
+    }
 
 
 def breakdown(values, catalog, total):
@@ -602,11 +626,9 @@ def report(engine: Engine, filters: Filters):
             )
         )
         totals, monthly = monthly_report(connection, filters, window, catalog)
-        stats = totals.metrics(filters.basis)
+        stats = totals.metrics()
         earlier = (
-            monthly_report(connection, filters, previous, catalog)[0].metrics(
-                filters.basis
-            )
+            monthly_report(connection, filters, previous, catalog)[0].metrics()
             if previous
             else None
         )
@@ -623,7 +645,7 @@ def report(engine: Engine, filters: Filters):
             closing, current_accounts, allocation = capital.snapshot(
                 balances, segment.end
             )
-            flow = monthly[key].metrics(filters.basis)
+            flow = monthly[key].metrics()
             points.append(
                 {
                     **segment.model_dump(),
@@ -729,7 +751,13 @@ def detail(engine, filters, measure, limit, after):
         catalog = read_categories(connection)
         validate_scope(connection, filters, catalog)
         window, _ = windows(connection, filters, date.today())
-        if measure in ("asset", "liability"):
+        if measure == "net_worth":
+            capital = Capital(connection, filters, window.end, window.end)
+            query = capital_entries(filters, window.end).where(
+                journal_lines.c.account_id.in_(capital.account_ids)
+            )
+            amount = journal_lines.c.amount_minor
+        elif measure in ("asset", "liability"):
             capital = Capital(connection, filters, window.end, window.end)
             balances = capital.initial.copy()
             for account, amount in capital.changes[window.end.isoformat()[:7]].items():
@@ -755,14 +783,7 @@ def detail(engine, filters, measure, limit, after):
             if measure in ("income", "passive"):
                 amount = -amount
                 if filters.basis == "cash_received":
-                    tax = func.coalesce(
-                        func.cast(
-                            facts.c.withheld_minor,
-                            ledger.journal_lines.c.amount_minor.type,
-                        ),
-                        0,
-                    )
-                    amount -= case((amount > 0, tax), else_=-tax)
+                    amount -= signed_withholding(facts.c)
             elif measure in ("expense", "fees"):
                 amount = case((facts.c.cash, -amount), else_=amount)
             elif measure in ("principal_paid", "interest_paid"):

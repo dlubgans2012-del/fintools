@@ -25,6 +25,7 @@ Measure = Literal[
     "passive",
     "cash_flow",
     "asset",
+    "net_worth",
     "liability",
     "principal_paid",
     "interest_paid",
@@ -56,6 +57,7 @@ class Filters(Command):
     currency: CurrencyCode = "USD"
     account: AccountId | None = None
     category: CategoryCode | None = None
+    category_scope: Literal["subtree", "direct"] = "subtree"
     kind: HistoryKind | None = None
     basis: Basis = "accrual"
 

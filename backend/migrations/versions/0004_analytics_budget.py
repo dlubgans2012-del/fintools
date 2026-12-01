@@ -33,6 +33,15 @@ def upgrade() -> None:
         .where(categories.c.code == "other")
         .values(income_source="unclassified")
     )
+    for code, name in (
+        ("salary", "Заработная плата"),
+        ("food", "Продукты"),
+        ("tax", "Налоги"),
+        ("interest", "Проценты по кредитам"),
+    ):
+        op.execute(
+            categories.update().where(categories.c.code == code).values(name=name)
+        )
     op.bulk_insert(
         categories,
         [

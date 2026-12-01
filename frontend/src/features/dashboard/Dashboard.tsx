@@ -1,4 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
+import { SegmentedControl } from '../../components/SegmentedControl';
+import { ReportPage } from '../analytics/ReportPage';
 import { CalendarDays } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
 import { ErrorPanel, Loading } from '../../app/Status';
@@ -13,6 +16,20 @@ import { formatDate } from './format';
 import type { DashboardData } from './types';
 
 export function Dashboard() {
+  const [mode, setMode] = useState<'demo' | 'ledger'>(() => localStorage.getItem('capital-atlas-overview') === 'ledger' ? 'ledger' : 'demo');
+  const control = <SegmentedControl label="Режим обзора" value={mode}
+    items={[{ value: 'demo', label: 'Демонстрационная книга' }, { value: 'ledger', label: 'Финансовая книга' }]}
+    onChange={(value) => { setMode(value); localStorage.setItem('capital-atlas-overview', value); }} />;
+  return mode === 'demo' ? <DemoDashboard control={control} /> : <>
+    <div className="page-heading overview-heading">
+      <div><h1>Обзор капитала</h1><p>Финансовая книга · синтетические данные</p></div>
+      {control}
+    </div>
+    <ReportPage view="dashboard" />
+  </>;
+}
+
+function DemoDashboard({ control }: { control: React.ReactNode }) {
   const { preferences, save, saving } = useOutletContext<PreferencesContext>();
   const period = preferences.capital_period;
   const query = useQuery({
@@ -35,6 +52,7 @@ export function Dashboard() {
           <p>Активы, обязательства и денежные потоки</p>
         </div>
         <div className="overview-meta">
+          {control}
           <span className="date-chip"><CalendarDays size={15} strokeWidth={1.7} aria-hidden /><time dateTime={data.as_of}>{formatDate(data.as_of)}</time></span>
           <span className="currency-chip" title="Базовая валюта">{data.currency}</span>
         </div>

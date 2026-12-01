@@ -259,7 +259,9 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
         openings = dict(connection.execute(active_openings()).all())
         signed = defaultdict(int)
         for account_id, amount in connection.execute(
-            select(journal_lines.c.account_id, journal_lines.c.amount_minor)
+            select(
+                journal_lines.c.account_id, func.exact_sum(journal_lines.c.amount_minor)
+            )
             .join(events)
             .join(accounts, accounts.c.id == journal_lines.c.account_id)
             .where(
@@ -267,8 +269,9 @@ def account_snapshot(engine: Engine, as_of: date) -> AccountSnapshot:
                 events.c.effective_date <= as_of,
                 accounts.c.kind.in_((*USER_KINDS, "interest_payable")),
             )
+            .group_by(journal_lines.c.account_id)
         ):
-            signed[account_id] += amount
+            signed[account_id] = int(amount)
 
     totals = defaultdict(lambda: [0, 0])
     visible = []
