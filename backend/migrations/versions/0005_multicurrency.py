@@ -17,6 +17,7 @@ def upgrade() -> None:
         "currencies",
         sa.Column("active", sa.Integer(), nullable=False, server_default="1"),
     )
+    op.add_column("accounts", sa.Column("opening_zero_recorded_at", sa.Text()))
     for code, symbol in (
         ("USD", "$"),
         ("EUR", "€"),
@@ -54,6 +55,7 @@ def upgrade() -> None:
         sa.Column("source_rate", sa.Text(), nullable=False),
         sa.Column("source_unit", sa.Text(), nullable=False),
         sa.Column("quote_type", sa.Text(), nullable=False),
+        sa.Column("quality", sa.Text(), nullable=False),
         sa.Column("source_label", sa.Text(), nullable=False),
         sa.Column("source_timezone", sa.Text()),
         sa.Column("retrieved_at", sa.Text(), nullable=False),
@@ -72,6 +74,9 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint(
             "quote_type IN ('manual', 'reference')", name="fx_quote_type"
+        ),
+        sa.CheckConstraint(
+            "quality IN ('user_provided', 'source_validated')", name="fx_quote_quality"
         ),
     )
     op.create_index(

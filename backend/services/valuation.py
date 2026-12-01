@@ -9,7 +9,7 @@ from sqlalchemy import case, func, select
 from backend.api.analytics_schemas import Filters, Window
 from backend.services import analytics, fx, ledger
 from backend.services.category_catalog import read_categories
-from backend.services.money import DECIMAL_CONTEXT
+from backend.services.money import DECIMAL_CONTEXT, MoneyError
 from backend.storage.ledger import accounts, currencies, events, journal_lines
 
 RATIO_KEYS = {"savings_rate", "passive_share", "passive_coverage"}
@@ -17,7 +17,10 @@ POLICY = "CA-FM-1.1/FX-1"
 
 
 def minor(value):
-    return str(int(value.to_integral_value()))
+    rounded = value.to_integral_value()
+    if rounded.adjusted() >= DECIMAL_CONTEXT.prec:
+        raise MoneyError("fx_valuation_precision")
+    return str(int(rounded))
 
 
 def amount_metric(value, missing=(), *, stale=False):
@@ -64,6 +67,7 @@ class Conversion:
 
 class Journal:
     def __init__(self, connection, window, cutoff, chosen):
+        self.cutoff = cutoff
         self.rows = {}
         owners = {}
         for row in connection.execute(
@@ -143,16 +147,23 @@ class Journal:
         count = covered = 0
         for key, row in self.rows.items():
             created = datetime.fromisoformat(row.created_at).astimezone().date()
+            known_zero = (
+                row.opening_zero_confirmed_on
+                if ledger.zero_was_known(row, self.cutoff)
+                else None
+            )
             first = min(
                 created,
                 self.first.get(key, created),
-                row.opening_zero_confirmed_on or created,
+                known_zero or created,
             )
             if first > day:
                 continue
             count += 1
             signed = balances[key]
-            opening, _ = ledger.confirmed_initial(row, self.openings.get(key), day)
+            opening, _ = ledger.confirmed_initial(
+                row, self.openings.get(key), day, self.cutoff
+            )
             converted, quote = conversion.amount(signed, row.currency_code, day)
             available = converted is not None and opening != "unknown"
             bucket = "assets" if signed >= 0 else "liabilities"
@@ -190,7 +201,8 @@ class Journal:
                         "name": row.name,
                         "kind": row.kind,
                         "currency": row.currency_code,
-                        "archived": row.archived_at is not None,
+                        "archived": row.archived_at is not None
+                        and row.archived_at <= self.cutoff,
                         "opening_status": opening,
                         "native_minor": str(
                             -signed if row.kind == "liability" else signed
@@ -373,10 +385,15 @@ def flow_view(flows, missing, stale, has_accounts):
         if result.reason:
             reasons.add(result.reason)
         if name in RATIO_KEYS:
+            status = result.status
+            if stale and result.value is not None:
+                reasons.add("stale_fx")
+                if status == "ok":
+                    status = "stale"
             output[name] = {
                 "value": result.value if not missing else None,
                 "known_subtotal": None,
-                "status": "incomplete" if missing else result.status,
+                "status": "incomplete" if missing else status,
                 "reason": sorted(reasons),
             }
         elif result.value is not None:
@@ -420,7 +437,9 @@ def report(engine, query):
                 events.c.status == "posted", events.c.posted_at <= cutoff
             )
             zero = select(func.min(accounts.c.opening_zero_confirmed_on)).where(
-                accounts.c.created_at <= cutoff
+                accounts.c.created_at <= cutoff,
+                accounts.c.opening_zero_recorded_at.is_(None)
+                | (accounts.c.opening_zero_recorded_at <= cutoff),
             )
             if query.account:
                 first = first.where(

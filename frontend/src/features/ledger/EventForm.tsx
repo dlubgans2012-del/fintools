@@ -207,7 +207,7 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
           <label>Примечание<input name="description" maxLength={250} defaultValue={initial?.description ?? ''} /></label>
         </div>
         {changesAccounts && (
-          <label className="ledger-checkbox" key={`${selected?.id}/${selectedRelated?.id}/${kind}`}>
+          <label className="ledger-checkbox" key={`${selected?.id}/${selectedRelated?.id}/${feeId}/${kind}`}>
             <input type="checkbox" name="confirm_account_change" required />Подтверждаю изменение счёта исходной операции
           </label>
         )}

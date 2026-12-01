@@ -220,6 +220,9 @@ class EventDetail(EventSummary):
     recorded_at: str
     posted_at: str | None
     lines: list[JournalLine]
+    actual_exchange_rate: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Correction(BaseModel):

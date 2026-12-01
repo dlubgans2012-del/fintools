@@ -52,6 +52,7 @@ class Quote(BaseModel):
     source_rate: str
     source_unit: str
     quote_type: Literal["reference", "manual"]
+    quality: Literal["user_provided", "source_validated"]
     source_label: str
     source_timezone: str | None
     retrieved_at: str
@@ -100,6 +101,7 @@ class ResolvedRate(BaseModel):
     status: Literal["identity", "ok", "stale", "missing"]
     age_days: int | None
     kind: Literal["identity", "direct", "inverse", "cross"] | None
+    origin: Literal["manual", "primary", "reserve"] | None
     quotes: list[dict]
 
 

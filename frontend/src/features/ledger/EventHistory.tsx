@@ -68,6 +68,7 @@ function Detail({ event, reference, enabled, select, onCorrect, onRefund, refres
         {event.related_account_name && <div><dt>{(event.type === 'transfer' || event.type === 'exchange') ? 'На счёт' : 'Счёт обязательств'}</dt><dd>{event.related_account_name}</dd></div>}
         {event.currency_code && event.amount_minor !== null && <div><dt>{amountLabel(event)}</dt><dd>{displayAmount(event.amount_minor, event.currency_code)}</dd></div>}
         {event.received_currency && event.received_minor && <div><dt>Получено</dt><dd>{displayAmount(event.received_minor, event.received_currency)}</dd></div>}
+        {event.actual_exchange_rate && <div><dt>Фактический курс</dt><dd>{event.actual_exchange_rate.replace('.', ',')} {event.received_currency} за 1 {event.currency_code}</dd></div>}
         {event.correction_reason && <div><dt>Причина исправления</dt><dd>{event.correction_reason}</dd></div>}
         {event.description && <div><dt>Примечание</dt><dd>{event.description}</dd></div>}
       </dl>

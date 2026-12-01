@@ -134,11 +134,11 @@ export function ValuationPanel() {
           <div className="ledger-toolbar"><h2>Оценка счетов</h2>{account && <Button type="button" variant="outline" onClick={() => setAccount('')}>Все счета</Button>}</div>
           <ul className="analytics-breakdown">{data.accounts.map((row) => {
             const native = currencies.find((item) => item.code === row.currency);
-            return <li key={row.id}><div><span>{row.name}{row.archived ? ' · архив' : ''}
+            return <li key={row.id}><div><div>{row.name}{row.archived ? ' · архив' : ''}
               <small>{formatMinor(row.native_minor, native?.exponent ?? 0, row.currency)}</small>
               {row.quote && <RateEvidence rate={row.quote} />}
               {!account && <button type="button" className="analytics-link" onClick={() => setAccount(row.id)}>История счёта</button>}
-            </span><strong>{show(row.base_minor, data)}{row.base_minor === null && row.known_base_minor !== null && <small>Известная часть {show(row.known_base_minor, data)}</small>}</strong></div></li>;
+            </div><strong>{show(row.base_minor, data)}{row.base_minor === null && row.known_base_minor !== null && <small>Известная часть {show(row.known_base_minor, data)}</small>}</strong></div></li>;
           })}</ul>
         </section>
         {(data.missing_pairs.length > 0 || data.stale_quotes.length > 0) && <section className="panel ledger-panel analytics-panel">

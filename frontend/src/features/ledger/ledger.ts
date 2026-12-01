@@ -119,6 +119,7 @@ export interface EventSummary {
 }
 
 export interface EventDetail extends EventSummary {
+  actual_exchange_rate?: string;
   command: EventInput | null;
   recorded_at: string;
   posted_at: string | null;
@@ -174,6 +175,7 @@ const errors: Record<string, string> = {
   invalid_fx_rate: 'Введите положительное значение курса.',
   future_fx_rate: 'Выберите дату до сегодняшнего дня включительно.',
   fx_version_conflict: 'На эту дату уже есть версия курса. Откройте её для исправления.',
+  fx_reverse_quote_exists: 'У этого источника уже есть обратная котировка на эту дату. Откройте обратную пару для исправления.',
   fx_downloads_disabled: 'Разрешите загрузку в настройках котировок.',
   fx_download_rate_limit: 'Поставщик недавно запрошен. Дайте текущему запросу завершиться и повторите.',
   fx_provider_unavailable: 'Поставщик недоступен. Сохранённые курсы и ручной ввод работают.',

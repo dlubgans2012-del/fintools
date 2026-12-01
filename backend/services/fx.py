@@ -144,6 +144,9 @@ def record_quote(
                 source_rate=amount,
                 source_unit=unit,
                 source_label=source_label,
+                quality="user_provided"
+                if quote_type == "manual"
+                else "source_validated",
                 source_timezone=source_timezone,
                 retrieved_at=retrieved_at,
                 recorded_at=now(),
@@ -164,12 +167,25 @@ def add_manual(engine, payload):
             currency_record(connection, code)
         values = payload.model_dump()
         values["source_rate"] = values.pop("rate")
+        dataset = " ".join(payload.source_label.casefold().split())
+        if connection.scalar(
+            select(observations.c.id)
+            .filter_by(
+                source_id="manual",
+                dataset_key=dataset,
+                from_currency=payload.to_currency,
+                to_currency=payload.from_currency,
+                rate_date=payload.rate_date,
+            )
+            .limit(1)
+        ):
+            raise LedgerError("fx_reverse_quote_exists", 409)
         return quote_view(
             record_quote(
                 connection,
                 **values,
                 source_id="manual",
-                dataset_key="local",
+                dataset_key=dataset,
                 quote_type="manual",
                 retrieved_at=now(),
             )
@@ -203,6 +219,7 @@ class Rate:
     age_days: int | None = None
     kind: str | None = None
     evidence: tuple = ()
+    origin: str | None = None
 
     def view(self):
         return {
@@ -210,6 +227,7 @@ class Rate:
             "status": self.status,
             "age_days": self.age_days,
             "kind": self.kind,
+            "origin": self.origin,
             "quotes": [
                 {
                     "id": row.id,
@@ -222,6 +240,7 @@ class Rate:
                     "rate": format(row.rate, "f"),
                     "recorded_at": row.recorded_at,
                     "quote_type": row.quote_type,
+                    "quality": row.quality,
                     "published_at": row.published_at,
                 }
                 for row in self.evidence
@@ -326,6 +345,13 @@ class RateBook:
             )
             if selected is None:
                 continue
+            origin = (
+                "manual"
+                if source == "manual"
+                else "primary"
+                if source == self.policy.provider
+                else "reserve"
+            )
             actual, rows, anchor = selected
             age = (day - actual).days
             out_of_date = age > self.policy.max_age_days
@@ -347,7 +373,7 @@ class RateBook:
                         else value / rows[1].rate
                     )
             if not out_of_date:
-                return Rate(value, "ok", age, kind, rows)
+                return Rate(value, "ok", age, kind, rows, origin)
             if stale is None:
                 stale = Rate(
                     value if self.mode == "estimated" else None,
@@ -355,5 +381,6 @@ class RateBook:
                     age,
                     kind,
                     rows,
+                    origin,
                 )
         return stale or Rate(None, "missing")

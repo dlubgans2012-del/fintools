@@ -200,13 +200,18 @@ def active_openings(known_at=None):
     return query.where(~exists(undo))
 
 
-def confirmed_initial(account, posted_on: date | None, as_of: date):
+def confirmed_initial(account, posted_on: date | None, as_of: date, known_at=None):
     if posted_on is not None and posted_on <= as_of:
         return "posted", posted_on
     zero_on = account.opening_zero_confirmed_on
-    if zero_on is not None and zero_on <= as_of:
+    if zero_on is not None and zero_on <= as_of and zero_was_known(account, known_at):
         return "confirmed_zero", zero_on
     return "unknown", None
+
+
+def zero_was_known(account, cutoff):
+    recorded = account.opening_zero_recorded_at
+    return cutoff is None or recorded is None or recorded <= cutoff
 
 
 def confirm_opening_zero(
@@ -230,7 +235,10 @@ def confirm_opening_zero(
             connection.execute(
                 update(accounts)
                 .where(accounts.c.id == account_id)
-                .values(opening_zero_confirmed_on=effective_date)
+                .values(
+                    opening_zero_confirmed_on=effective_date,
+                    opening_zero_recorded_at=now(),
+                )
             )
         return account_view(connection, account_id)
 
@@ -1142,6 +1150,16 @@ def event_detail(connection: Connection, event_id: int) -> EventDetail:
     detail["command"] = (
         EventInput.model_validate_json(row.command) if row.type != "reversal" else None
     )
+    if row.type == "exchange" and row.status == "posted":
+        exponent = (
+            currency_record(connection, row.currency_code).exponent
+            - currency_record(connection, row.received_currency).exponent
+        )
+        with localcontext(DECIMAL_CONTEXT):
+            ratio = Decimal(row.received_minor).scaleb(exponent) / Decimal(
+                row.amount_minor
+            )
+        detail["actual_exchange_rate"] = format(ratio, "f")
     return EventDetail(
         **detail,
         lines=[dict(line, amount_minor=str(line.amount_minor)) for line in lines],

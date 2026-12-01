@@ -19,6 +19,7 @@ interface QuoteSource {
   source_id: string;
   source_label: string;
   quote_type: 'manual' | 'reference';
+  quality: 'user_provided' | 'source_validated';
   from_currency: string;
   to_currency: string;
   rate: string;
@@ -37,6 +38,7 @@ export interface Rate {
   status: 'identity' | 'ok' | 'stale' | 'missing';
   age_days: number | null;
   kind: 'identity' | 'direct' | 'inverse' | 'cross' | null;
+  origin: 'manual' | 'primary' | 'reserve' | null;
   quotes: (QuoteSource & { date: string })[];
 }
 

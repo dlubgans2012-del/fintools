@@ -8,6 +8,8 @@ import { displayDate, errorMessage, localDate } from '../ledger/ledger';
 import { SyntheticMode, useSyntheticMode } from '../ledger/SyntheticMode';
 import { fxWrite, providers, useFxCatalog, type Policy, type PolicyInput, type Quote, type Rate } from './fx';
 
+const originLabels = { manual: 'ручной', primary: 'основной источник', reserve: 'резервный источник' };
+
 export function RateEvidence({ rate }: { rate: Rate }) {
   if (rate.status === 'identity') return <span>1 · совпадающие валюты</span>;
   if (!rate.quotes.length) return <span>Подходящего курса нет</span>;
@@ -17,7 +19,7 @@ export function RateEvidence({ rate }: { rate: Rate }) {
     {rate.kind === 'cross' && <span> · кросс</span>}
     {rate.kind === 'inverse' && <span> · обратный</span>}
     {rate.quotes.map((quote) => <small key={quote.id}>
-      {quote.source_label} · {displayDate(quote.date)} · № {quote.id}{quote.quote_type === 'manual' ? ' · ручной' : ''}
+      {quote.source_label} · {displayDate(quote.date)} · № {quote.id}{rate.origin && ` · ${originLabels[rate.origin]}`}
     </small>)}
   </div>;
 }
@@ -81,9 +83,9 @@ export function RatesPage() {
     <SyntheticMode {...mode} />
     {error && <p className="action-error" role="alert">{error}</p>}
     {status && <p className="analytics-help" role="status">{status}</p>}
-    {policy.data ? <SettingsForm key={policy.data.id} policy={policy.data} enabled={mode.enabled && !busy}
+    {policy.data && reference.data ? <SettingsForm key={policy.data.id} policy={policy.data} enabled={mode.enabled && !busy}
       save={(input) => void action(() => fxWrite('/settings', 'PUT', input), 'Настройки валютной книги сохранены.')}
-      options={options} /> : policy.isError ? <ErrorPanel label="Не удалось загрузить настройки валют." retry={() => void policy.refetch()} /> : <Loading label="Загрузка настроек валют…" />}
+      options={options} /> : policy.isError || reference.isError ? <ErrorPanel label="Не удалось загрузить настройки валют." retry={() => { void policy.refetch(); void reference.refetch(); }} /> : <Loading label="Загрузка настроек валют…" />}
     <section className="panel ledger-panel analytics-panel">
       <div className="ledger-fields">
         <label>Исходная валюта<select value={from} onChange={(e) => changeFilter(setFrom, e.target.value)}>{options}</select></label>
@@ -107,7 +109,7 @@ export function RatesPage() {
           <div className="ledger-fields">
             <label>Курс в {to}<input name="rate" inputMode="decimal" maxLength={58} required defaultValue={prior?.source_rate} /></label>
             <label>Номинал в {from}<input name="unit" inputMode="decimal" maxLength={58} required defaultValue={prior?.source_unit ?? '1'} /></label>
-            <label>Источник курса<input name="source" required maxLength={120} defaultValue={prior?.source_label} /></label>
+            <label>Источник курса<input name="source" required maxLength={120} defaultValue={prior?.source_label} readOnly={Boolean(prior)} /></label>
             <label>Основание<input name="reason" required maxLength={250} /></label>
           </div>
           <div className="ledger-actions"><Button type="submit">Сохранить курс</Button>
@@ -122,6 +124,7 @@ export function RatesPage() {
         quotes.data.length ? <ul className="analytics-breakdown">{quotes.data.map((quote) => <li key={quote.id}><div>
           <span>{displayDate(quote.rate_date)} · {quote.from_currency} → {quote.to_currency}
             <small>{quote.source_label} · версия № {quote.id}{superseded.has(quote.id) ? ' · заменена' : ''}</small>
+            <small>{quote.quality === 'user_provided' ? 'Ручной ввод' : 'Загружен из официального источника'}</small>
             {quote.manual_reason && <small>{quote.manual_reason}</small>}
           </span>
           <strong>{quote.rate.replace('.', ',')}</strong>

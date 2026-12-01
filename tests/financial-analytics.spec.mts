@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -50,19 +50,20 @@ async function stop(child: ChildProcess) {
   await exited;
 }
 
-async function addAccount(page: Page, name: string, kind: string) {
+async function addAccount(page: Page, name: string, kind: string, currency?: string) {
   await page.getByRole('button', { name: 'Добавить счёт' }).click();
   await page.getByLabel('Название счёта').fill(name);
   await page.getByRole('combobox', { name: 'Тип счёта' }).selectOption(kind);
+  if (currency) await page.locator('select[name="currency_code"]').selectOption(currency);
   await page.getByRole('button', { name: 'Сохранить счёт' }).click();
   await expect(page.getByText(name, { exact: true })).toBeVisible();
 }
 
-async function post(page: Page, type: string, amount: string, name: string, options: { category?: string; related?: string; fee?: string; note?: string; date?: string } = {}) {
+async function post(page: Page, type: string, amount: string, name: string, options: { category?: string; related?: string; fee?: string; note?: string; date?: string; currency?: string } = {}) {
   await page.getByRole('button', { name: 'Добавить операцию' }).click();
   const form = page.locator('form.ledger-form');
   await form.getByLabel('Тип операции').selectOption(type);
-  await form.getByRole('combobox', { name: type === 'transfer' ? 'Со счёта' : 'Счёт', exact: true }).selectOption({ label: `${name} · USD` });
+  await form.getByRole('combobox', { name: type === 'transfer' ? 'Со счёта' : 'Счёт', exact: true }).selectOption({ label: `${name} · ${options.currency ?? 'USD'}` });
   await form.locator('input[name="amount"]').fill(amount);
   if (options.category) await form.getByLabel('Категория').selectOption(options.category);
   if (options.related) await form.getByRole('combobox', { name: type === 'transfer' ? 'На счёт' : 'Счёт обязательств', exact: true }).selectOption({ label: `${options.related} · USD` });
@@ -335,5 +336,224 @@ test('category changes preserve posted amounts and monthly budgets copy and edit
   } finally {
     await stop(child);
     await rm(dataDir, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
+
+test('six-currency book reconciles UI, consolidated valuation and SQLite after exchange corrections', async ({ page }, testInfo) => {
+  test.setTimeout(210_000);
+  page.setDefaultTimeout(8000);
+  const dataDir = await mkdtemp(join(tmpdir(), 'atlas-fx-browser-'));
+  const port = await isolatedPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const api = (path: string) => origin + '/api/v1' + path;
+  const route = (path: string) => page.goto(origin + path);
+  const [open, moved, close] = [firstOfMonth(-1), firstOfMonth(-1).slice(0, -2) + '02', firstOfMonth(-1).slice(0, -2) + '03'];
+  const book = [
+    { currency: 'USD', name: 'Банк USD', units: '1000', minor: '101000' },
+    { currency: 'USD', name: 'Кошелёк USD', units: '100', minor: '15000' },
+    { currency: 'EUR', name: 'Кошелёк EUR', units: '100', minor: '19500' },
+    { currency: 'RUB', name: 'Кошелёк RUB', units: '10000', minor: '1000000' },
+    { currency: 'UZS', name: 'Кошелёк UZS', units: '1250000', minor: '125000000' },
+    { currency: 'THB', name: 'Кошелёк THB', units: '1000', minor: '100000' },
+    { currency: 'VND', name: 'Кошелёк VND', units: '2500000', minor: '2500000' },
+    { currency: 'EUR', name: 'Долг EUR', units: '50', minor: '5000', kind: 'liability' },
+    { currency: 'EUR', name: 'Запасной EUR', units: '1', minor: '100' },
+  ];
+  const fx = page.locator('[data-fx-metric="net_worth"]');
+  const select = (name: string) => page.getByRole('combobox', { name, exact: true });
+  const setDate = (value: string) => page.getByLabel('Дата оценки', { exact: true }).fill(value);
+  const form = page.locator('form.ledger-form');
+  const errors: string[] = [];
+  const external: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('request', (request) => { if (new URL(request.url()).origin !== origin) external.push(request.url()); });
+  let child = startBook(port, dataDir);
+
+  async function manual(code: string, rate: string, day: string) {
+    await select('Исходная валюта').selectOption(code);
+    await setDate(day);
+    await page.getByRole('button', { name: 'Добавить ручной курс' }).click();
+    await form.locator('input[name="rate"]').fill(rate);
+    await form.getByLabel('Источник курса').fill('Синтетическая сводка');
+    await form.getByLabel('Основание').fill('Проверка курса по истории');
+    await form.getByRole('button', { name: 'Сохранить курс' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Курс сохранён.' })).toBeVisible();
+  }
+
+  async function enterExchange(sold: string, received: string, fee?: string, target = 'Кошелёк EUR') {
+    await page.getByRole('button', { name: 'Добавить операцию' }).click();
+    await form.getByLabel('Тип операции').selectOption('exchange');
+    await select('Со счёта').selectOption({ label: 'Банк USD · USD' });
+    await select('На счёт').selectOption({ label: `${target} · EUR` });
+    await form.getByLabel('Дата операции').fill(moved);
+    await form.locator('input[name="amount"]').fill(sold);
+    await form.locator('input[name="received"]').fill(received);
+    if (fee) await select('Счёт комиссии').selectOption({ label: 'Кошелёк THB · THB' });
+    await form.locator('input[name="fee"]').fill(fee ?? '0');
+  }
+
+  async function review() {
+    await form.getByRole('button', { name: 'Предварительный просмотр' }).click();
+    await expect(form.getByRole('button', { name: 'Подтвердить обмен' })).toBeVisible();
+    await expect(form.getByText(/За 1 USD/)).toBeVisible();
+  }
+
+  async function finishExchange(suffix: string) {
+    const pending = page.waitForResponse((res) => res.request().method() === 'POST' && res.url().includes(suffix));
+    await form.getByRole('button', { name: 'Подтвердить обмен' }).click();
+    const response = await pending;
+    expect(response.ok(), await response.text()).toBeTruthy();
+    const data = await response.json();
+    const id = data.replacement?.id ?? data.id;
+    await expect(page.getByRole('heading', { name: new RegExp(`№ ${id}$`) })).toBeVisible();
+    return id;
+  }
+
+  async function evaluate() {
+    const response = await page.request.get(api(`/fx/valuation?period=custom&start=${moved}&end=${close}`));
+    expect(response.ok(), await response.text()).toBeTruthy();
+    return response.json();
+  }
+
+  try {
+    await serverReady(child, origin);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await route('/accounts');
+    await page.getByRole('checkbox', { name: confirmation }).check();
+    for (const row of book) await addAccount(page, row.name, row.kind ?? 'bank', row.currency);
+    await route('/cash-flow');
+    for (const row of book) await post(page, 'opening', row.units, row.name, { date: open, currency: row.currency });
+    await route('/fx-rates');
+    await expect(select('Базовая валюта книги')).toHaveValue('USD');
+    for (const [code, rate] of [['EUR', '1.1'], ['RUB', '0.01'], ['UZS', '0.00008'], ['THB', '0.03'], ['VND', '0.00004']] as const) {
+      await manual(code, rate, open);
+    }
+    await manual('EUR', '1.2', moved);
+    await manual('EUR', '1.3', close);
+    await route('/cash-flow');
+    await post(page, 'salary', '200', 'Банк USD', { date: moved });
+    await post(page, 'expense', '40', 'Банк USD', { date: moved, category: 'food' });
+    await post(page, 'transfer', '50', 'Банк USD', { date: moved, related: 'Кошелёк USD' });
+    await post(page, 'other_income', '10', 'Кошелёк EUR', { date: moved, currency: 'EUR', category: 'dividends' });
+
+    await enterExchange('100', '80');
+    await review();
+    const original = await finishExchange('/ledger/events?draft=false');
+    await enterExchange('50', '40', '10');
+    await review();
+    await expect(form.getByText(/Кошелёк THB.*990/)).toBeVisible();
+    const withFee = await finishExchange('/ledger/events?draft=false');
+    const before = await evaluate();
+    expect(before.capital.net_worth.value).toBe('167500');
+    expect(before.bridge.components.fees).toBe('-30');
+    expect(before.flows.income.value).toBe('21200');
+
+    await route('/');
+    await page.getByRole('button', { name: 'Финансовая книга', exact: true }).click();
+    await page.getByRole('button', { name: 'В базовой валюте' }).click();
+    await expect(fx).toHaveText(/1\s675,00\sUSD/);
+    await expect(page.getByRole('heading', { name: 'Валютная структура капитала' }).locator('..').locator(':scope > .fx-structure > li')).toHaveCount(6);
+
+    await route('/fx-rates');
+    await setDate(close);
+    await page.getByRole('listitem').filter({ hasText: '1,3' }).getByRole('button', { name: 'Исправить курс' }).click();
+    await form.locator('input[name="rate"]').fill('1.4');
+    await form.getByLabel('Основание').fill('Синтетическая корректировка');
+    await form.getByRole('button', { name: 'Сохранить курс' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Новая версия курса сохранена.' })).toBeVisible();
+    await expect(page.getByText(/версия № .*заменена/)).toHaveCount(1);
+    expect((await evaluate()).capital.net_worth.value).toBe('169310');
+
+    await route(`/cash-flow?event=${withFee}`);
+    await page.getByRole('button', { name: 'Сторнировать', exact: true }).click();
+    await page.getByLabel('Причина сторно').fill('Синтетический возврат обмена');
+    await page.getByRole('button', { name: 'Подтвердить сторно' }).click();
+    await expect(page.getByText('Исходная операция', { exact: false })).toBeVisible();
+    expect((await evaluate()).bridge.components.fees).toBe('0');
+    await route('/accounts');
+    await page.getByRole('button', { name: 'Архивировать счёт Кошелёк EUR' }).click();
+    await page.getByRole('button', { name: 'Подтвердить архивирование' }).click();
+    await expect(page.getByText('Кошелёк EUR', { exact: true })).toHaveCount(0);
+
+    await route(`/cash-flow?event=${original}`);
+    await page.getByRole('button', { name: 'Исправить операцию' }).click();
+    await expect(select('На счёт').locator('option:checked')).toHaveText('Кошелёк EUR · EUR · В архиве');
+    await select('На счёт').selectOption({ label: 'Запасной EUR · EUR' });
+    await expect(form.getByRole('checkbox', { name: 'Подтверждаю изменение счёта исходной операции' })).toBeVisible();
+    await select('На счёт').selectOption({ label: 'Кошелёк EUR · EUR · В архиве' });
+    await form.getByLabel('Причина исправления').fill('Синтетическая сверка полученной суммы');
+    await form.locator('input[name="received"]').fill('85');
+    await review();
+    const replacement = await finishExchange(`/events/${original}/correction`);
+    await expect(page.locator('.ledger-detail dd').getByText('Кошелёк EUR', { exact: true })).toBeVisible();
+
+    await route('/');
+    await expect(fx).toHaveText(/1\s694,40\sUSD/);
+    await select('Базовая валюта').selectOption('EUR');
+    await expect(fx).toHaveText(/1\s274,57\sEUR/);
+    await select('Базовая валюта').selectOption('USD');
+    await expect(fx).toHaveText(/1\s694,40\sUSD/);
+
+    await stop(child);
+    child = startBook(port, dataDir);
+    await serverReady(child, origin);
+    await route('/');
+    await expect(fx).toHaveText(/1\s694,40\sUSD/);
+    await expect(page.getByRole('img', { name: 'График капитала в базовой валюте' }).locator('canvas')).toBeVisible();
+    const report = await evaluate();
+    expect(report.capital.assets.value).toBe('176440');
+    expect(report.capital.liabilities.value).toBe('7000');
+    expect(report.opening.net_worth.value).toBe('148610');
+    expect(report.bridge.components).toMatchObject({ operations: '17200', openings: '0', execution: '200', fees: '0', revaluation: '3430' });
+    expect(Object.fromEntries(report.accounts.map((row: { name: string; native_minor: string }) => [row.name, row.native_minor])))
+      .toEqual(Object.fromEntries(book.map((row) => [row.name, row.minor])));
+    expect(report.accounts.find((row: { name: string }) => row.name === 'Кошелёк EUR')).toMatchObject({ archived: true, native_minor: '19500', base_minor: '27300' });
+    const detail = await (await page.request.get(api(`/ledger/events/${replacement}`))).json();
+    expect(detail.command).toMatchObject({ amount_minor: '10000', received_minor: '8500' });
+
+    const sqlite = JSON.parse(execFileSync('python', ['-c', `
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+assert c.execute('PRAGMA integrity_check').fetchone() == ('ok',)
+assert not c.execute('PRAGMA foreign_key_check').fetchall()
+assert not c.execute('SELECT event_id, currency_code FROM journal_lines GROUP BY event_id, currency_code HAVING sum(amount_minor) <> 0').fetchall()
+print(json.dumps(dict(c.execute(
+    "SELECT a.name, abs(sum(l.amount_minor)) FROM accounts a JOIN journal_lines l ON l.account_id=a.id JOIN financial_events e ON e.id=l.event_id WHERE e.status='posted' AND a.name IN (` + book.map(() => '?').join(',') + `) GROUP BY a.id",
+    sys.argv[2:]
+))))
+`, join(dataDir, 'settings.sqlite3'), ...book.map((row) => row.name)], { encoding: 'utf8' }));
+    expect(sqlite).toEqual(Object.fromEntries(book.map((row) => [row.name, Number(row.minor)])));
+
+    for (const theme of ['light', 'dark']) {
+      expect((await page.request.patch(api('/settings'), { data: { theme } })).ok()).toBeTruthy();
+      for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 720], [390, 844]] as const) {
+        await page.setViewportSize({ width, height });
+        for (const [name, path] of [['dashboard', '/'], ['rates', '/fx-rates'], ['exchange', '/cash-flow']] as const) {
+          await route(path);
+          await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+          if (name === 'dashboard') await expect(fx).toHaveText(/1\s694,40\sUSD/);
+          else if (name === 'exchange') {
+            await enterExchange('100', '80', undefined, 'Запасной EUR');
+            await review();
+          } else {
+            await expect(page.getByRole('heading', { name: 'История котировок' })).toBeVisible();
+            await expect(select('Базовая валюта книги')).toHaveValue('USD');
+          }
+          expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+          const image = testInfo.outputPath(`${name}-${width}x${height}-${theme}.png`);
+          await page.screenshot({ path: image, fullPage: true, animations: 'disabled' });
+          if (name === 'dashboard') {
+            await page.getByRole('heading', { name: 'Валютная структура капитала' }).locator('..').screenshot({
+              path: testInfo.outputPath(`structure-${width}x${height}-${theme}.png`), animations: 'disabled',
+            });
+          }
+        }
+      }
+    }
+    expect(external).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    await stop(child);
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
   }
 });

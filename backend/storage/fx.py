@@ -34,6 +34,7 @@ observations = Table(
     Column("source_rate", DecimalText(), nullable=False),
     Column("source_unit", DecimalText(), nullable=False),
     Column("quote_type", Text, nullable=False),
+    Column("quality", Text, nullable=False),
     Column("source_label", Text, nullable=False),
     Column("source_timezone", Text),
     Column("retrieved_at", Text, nullable=False),
@@ -44,6 +45,9 @@ observations = Table(
     Column("payload_hash", Text, nullable=False),
     CheckConstraint("from_currency <> to_currency", name="fx_distinct_currencies"),
     CheckConstraint("quote_type IN ('manual', 'reference')", name="fx_quote_type"),
+    CheckConstraint(
+        "quality IN ('user_provided', 'source_validated')", name="fx_quote_quality"
+    ),
     Index(
         "ix_fx_pair_date", "from_currency", "to_currency", "rate_date", "recorded_at"
     ),

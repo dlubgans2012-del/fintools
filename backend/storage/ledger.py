@@ -53,6 +53,7 @@ accounts = Table(
     Column("system_code", Text),
     Column("archived_at", Text),
     Column("opening_zero_confirmed_on", Date),
+    Column("opening_zero_recorded_at", Text),
     Column("created_at", Text, nullable=False),
     CheckConstraint(
         "(kind IN ('bank', 'cash', 'liability') AND system_code IS NULL) OR "

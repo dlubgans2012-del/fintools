@@ -53,10 +53,11 @@ def month_end(day: date) -> date:
 def fraction(numerator: int, denominator: int) -> str | None:
     if denominator <= 0:
         return None
-    with localcontext(prec=50, rounding=ROUND_HALF_EVEN):
-        return format(
-            (Decimal(numerator) / denominator).quantize(Decimal("0.000000000001")), "f"
-        )
+    with localcontext(prec=50, rounding=ROUND_HALF_EVEN) as context:
+        value = Decimal(numerator) / denominator
+        # Formatting can append more decimal places than the division context.
+        context.prec = max(context.prec, value.adjusted() + 14)
+        return format(value.quantize(Decimal("0.000000000001")), "f")
 
 
 def metric(value=None, status="ok", reason=None, known=None):
@@ -104,7 +105,10 @@ def first_history_date(connection, filters):
     )
     if filters.account:
         lines = lines.where(
-            report_account_scope(events.c.command, events.c.type, filters.account)
+            or_(
+                journal_lines.c.account_id == filters.account,
+                report_account_scope(events.c.command, events.c.type, filters.account),
+            )
         )
         zero = zero.where(accounts.c.id == filters.account)
     return [
