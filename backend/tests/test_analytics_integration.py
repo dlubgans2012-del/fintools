@@ -484,9 +484,12 @@ def test_0004_upgrade_is_atomic_with_an_archived_posted_legacy_book(
             )
 
         def fingerprint(connection):
+            columns = {
+                "accounts": "id,name,kind,currency_code,system_code,archived_at,created_at,opening_zero_confirmed_on"
+            }
             return {
                 table: connection.exec_driver_sql(
-                    f"SELECT * FROM {table} ORDER BY 1, 2"
+                    f"SELECT {columns.get(table, '*')} FROM {table} ORDER BY 1, 2"
                 ).all()
                 for table in (
                     "preferences",
@@ -519,8 +522,21 @@ def test_0004_upgrade_is_atomic_with_an_archived_posted_legacy_book(
                 ).scalar_one()
                 == "0003_ledger_integrity"
             )
-        migrate(engine)
-        migrate(engine)
+        with immediate_transaction(engine) as connection:
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0004_analytics_budget")
+            connection.exec_driver_sql(
+                "INSERT INTO monthly_budgets(month,currency_code,scope,amount_minor) VALUES ('2024-01','USD','',500)"
+            )
+
+        with monkeypatch.context() as patch:
+            patch.setattr(op, "create_index", interruption)
+            with pytest.raises(RuntimeError, match="synthetic interruption"):
+                migrate(engine)
+        assert "fx_observations" not in inspect(engine).get_table_names()
+        assert "symbol" not in {
+            column["name"] for column in inspect(engine).get_columns("currencies")
+        }
         with engine.connect() as connection:
             assert fingerprint(connection) == original
             assert (
@@ -528,6 +544,29 @@ def test_0004_upgrade_is_atomic_with_an_archived_posted_legacy_book(
                     "SELECT version_num FROM alembic_version"
                 ).scalar_one()
                 == "0004_analytics_budget"
+            )
+            assert (
+                connection.exec_driver_sql(
+                    "SELECT amount_minor FROM monthly_budgets"
+                ).scalar_one()
+                == 500
+            )
+
+        migrate(engine)
+        migrate(engine)
+        with engine.connect() as connection:
+            assert fingerprint(connection) == original
+            assert (
+                connection.exec_driver_sql(
+                    "SELECT amount_minor FROM monthly_budgets"
+                ).scalar_one()
+                == 500
+            )
+            assert (
+                connection.exec_driver_sql(
+                    "SELECT version_num FROM alembic_version"
+                ).scalar_one()
+                == "0006_fx_provider_snapshots"
             )
             assert (
                 connection.exec_driver_sql("PRAGMA integrity_check").scalar_one()

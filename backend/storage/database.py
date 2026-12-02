@@ -13,6 +13,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.config import ROOT, Config
+from backend.storage import fx as fx_schema
 from backend.storage.analytics import ExactSum
 from backend.storage.ledger import MoneyIsBalanced, metadata
 
@@ -84,7 +85,7 @@ def migrate(engine: Engine) -> None:
                 connection,
                 opts={
                     "include_name": lambda name, kind, _: (
-                        kind != "table" or name in metadata.tables
+                        kind != "table" or name in fx_schema.metadata.tables
                     ),
                 },
             )

@@ -631,7 +631,7 @@ def test_migration_of_versioned_settings_is_transactional(tmp_path, monkeypatch)
                 connection.execute(
                     text("SELECT version_num FROM alembic_version")
                 ).scalar_one()
-                == "0004_analytics_budget"
+                == "0006_fx_provider_snapshots"
             )
             assert connection.execute(text("PRAGMA foreign_key_check")).first() is None
     finally:

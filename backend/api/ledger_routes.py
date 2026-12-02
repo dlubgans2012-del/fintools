@@ -15,6 +15,7 @@ from backend.api.ledger_schemas import (
     EventDetail,
     EventInput,
     EventSummary,
+    ExchangePreview,
     HistoryKind,
     OpeningZeroInput,
     ReferenceData,
@@ -79,6 +80,29 @@ def archive_account(account_id: AccountId, engine: LocalEngine):
 )
 def confirm_zero(account_id: AccountId, payload: OpeningZeroInput, engine: LocalEngine):
     return ledger.confirm_opening_zero(engine, account_id, payload.effective_date)
+
+
+@router.post(
+    "/exchange-preview", response_model=ExchangePreview, dependencies=[Synthetic]
+)
+def exchange_preview(payload: EventInput, engine: LocalEngine):
+    return ledger.preview_exchange(engine, payload)
+
+
+@router.post(
+    "/exchange-preview/{event_id}",
+    response_model=ExchangePreview,
+    dependencies=[Synthetic],
+)
+def exchange_correction_preview(
+    payload: CorrectionInput, event_id: EventId, engine: LocalEngine
+):
+    replacement = EventInput.model_validate(
+        payload.model_dump(exclude={"correction_reason", "confirm_account_change"})
+    )
+    return ledger.preview_exchange(
+        engine, replacement, event_id, payload.confirm_account_change
+    )
 
 
 @router.get("/events", response_model=list[EventSummary])

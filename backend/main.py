@@ -53,7 +53,7 @@ def create_app(
         response = await call_next(request)
         path = request.url.path
         if path == "/api/v1/ledger" or path.startswith(
-            ("/api/v1/ledger/", "/api/v1/analytics/")
+            ("/api/v1/ledger/", "/api/v1/analytics/", "/api/v1/fx/")
         ):
             response.headers["Cache-Control"] = "no-store"
         return response

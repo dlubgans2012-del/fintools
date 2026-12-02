@@ -54,6 +54,7 @@ def budget_line(code, name, plan, actual, category=None):
 
 def budget_report(connection, month, currency, today):
     start = first_day(month)
+    ledger.currency_record(connection, currency)
     catalog = read_categories(connection)
     plans = stored(connection, month, currency)
     selected = {code: amount for code, amount in plans.items() if code}

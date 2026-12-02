@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { CircleDollarSign, Monitor, PanelLeft, SunMoon } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
 import { SegmentedControl } from '../../components/SegmentedControl';
@@ -38,7 +39,7 @@ export function SettingsPage() {
       <Card className="settings-card">
         <h2><CircleDollarSign size={19} aria-hidden /> Базовая валюта</h2>
         <div className="setting-row">
-          <p id="currency-note">Выбор другой валюты появится вместе с конвертацией.</p>
+          <p id="currency-note">USD используется демонстрационной книгой. <Link to="/fx-rates">Валюту финансовой книги можно изменить в разделе «Валютные курсы».</Link></p>
           <select className="setting-select" aria-label="Базовая валюта" aria-describedby="currency-note" disabled value={preferences.base_currency}>
             <option value="USD">USD · Доллар США</option>
           </select>

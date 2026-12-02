@@ -777,3 +777,21 @@ main:focus { outline: 0; }
   .analytics-months .ledger-actions { justify-content: flex-start; }
   .analytics-method, .analytics-help { font-size: 12px; }
 }
+
+.fx-view { margin: 0 0 14px; }
+.fx-view .segmented { width: fit-content; flex-wrap: wrap; }
+.fx-actions { margin-top: 12px; }
+.fx-page a { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+.fx-quote-current { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.fx-evidence { color: var(--secondary); overflow-wrap: anywhere; font-size: 13px; }
+.fx-evidence small { display: block; color: var(--muted); margin-top: 2px; font-size: 12px; }
+.fx-stale { color: var(--amber); }
+.fx-statement { display: grid; gap: 5px; margin: 10px 0 0; font-size: 13px; }
+.fx-statement div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.fx-statement dt { color: var(--muted); }
+.fx-statement dd { min-width: 0; text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.fx-structure { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 10px; margin: 10px 0; }
+.fx-structure > li { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); padding: 10px; }
+@media (max-width: 620px) {
+  .fx-actions > button { max-width: 100%; height: auto; white-space: normal; }
+}

@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { SegmentedControl } from '../../components/SegmentedControl';
+import { ValuationPanel } from '../fx/ValuationPanel';
 import { ReportPage } from '../analytics/ReportPage';
 import { CalendarDays } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
@@ -17,6 +18,7 @@ import type { DashboardData } from './types';
 
 export function Dashboard() {
   const [mode, setMode] = useState<'demo' | 'ledger'>(() => localStorage.getItem('capital-atlas-overview') === 'ledger' ? 'ledger' : 'demo');
+  const [currencyView, setCurrencyView] = useState<'native' | 'consolidated'>(() => localStorage.getItem('capital-atlas-fx-view') === 'consolidated' ? 'consolidated' : 'native');
   const control = <SegmentedControl label="Режим обзора" value={mode}
     items={[{ value: 'demo', label: 'Демонстрационная книга' }, { value: 'ledger', label: 'Финансовая книга' }]}
     onChange={(value) => { setMode(value); localStorage.setItem('capital-atlas-overview', value); }} />;
@@ -25,7 +27,12 @@ export function Dashboard() {
       <div><h1>Обзор капитала</h1><p>Финансовая книга · синтетические данные</p></div>
       {control}
     </div>
-    <ReportPage view="dashboard" />
+    <div className="fx-view">
+      <SegmentedControl label="Валютное представление" value={currencyView}
+        items={[{ value: 'native', label: 'По исходным валютам' }, { value: 'consolidated', label: 'В базовой валюте' }]}
+        onChange={(value) => { setCurrencyView(value); localStorage.setItem('capital-atlas-fx-view', value); }} />
+    </div>
+    {currencyView === 'native' ? <ReportPage view="dashboard" /> : <ValuationPanel />}
   </>;
 }
 

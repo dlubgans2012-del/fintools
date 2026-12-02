@@ -4,20 +4,21 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from backend.services.money import MAX_MINOR, MINOR_PATTERN
+from backend.services.money import DECIMAL_PATTERN, MAX_MINOR, MINOR_PATTERN
 
 MinorText = Annotated[str, StringConstraints(strict=True, pattern=f"^{MINOR_PATTERN}$")]
 TotalText = str  # Aggregated balances can exceed int64.
 SalaryBasis = Literal["gross", "net_only"]
 OpeningStatus = Literal["unknown", "confirmed_zero", "posted"]
 AccountKind = Literal["bank", "cash", "liability"]
-CurrencyCode = Literal["USD", "EUR", "RUB", "UZS", "THB", "VND"]
+CurrencyCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
 EventKind = Literal[
     "opening",
     "salary",
     "other_income",
     "expense",
     "transfer",
+    "exchange",
     "loan_draw",
     "loan_payment",
     "interest_payment",
@@ -68,6 +69,21 @@ class EventInput(Command):
     related_account_id: AccountId | None = None
     category_code: CategoryCode | None = None
     fee_minor: MinorText | None = None
+    received_minor: MinorText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    exchange_rate: (
+        Annotated[
+            str,
+            StringConstraints(
+                strict=True, max_length=58, pattern=f"^{DECIMAL_PATTERN}$"
+            ),
+        ]
+        | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    fee_account_id: AccountId | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     interest_minor: MinorText | None = None
     from_accrual: bool | None = None
     tax_minor: MinorText | None = None
@@ -99,6 +115,8 @@ class Currency(BaseModel):
     code: CurrencyCode
     name: str
     exponent: int
+    symbol: str
+    active: bool
 
 
 class Category(BaseModel):
@@ -111,7 +129,7 @@ class Category(BaseModel):
 
 class ReferenceData(BaseModel):
     data_mode: Literal["synthetic"] = "synthetic"
-    base_currency: Literal["USD"] = "USD"
+    base_currency: CurrencyCode = "USD"
     currencies: list[Currency]
     expense_categories: list[Category]
     income_categories: list[Category]
@@ -157,6 +175,12 @@ class EventSummary(BaseModel):
     related_account_name: str | None
     currency_code: CurrencyCode | None
     amount_minor: MinorText | None
+    received_minor: MinorText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    received_currency: CurrencyCode | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     reversed_by: int | None
     replaced_by: int | None
 
@@ -171,11 +195,34 @@ class JournalLine(BaseModel):
     category_code: str | None
 
 
+class ExchangeBalance(BaseModel):
+    account_id: AccountId
+    name: str
+    currency_code: CurrencyCode
+    before_minor: TotalText
+    change_minor: TotalText
+    after_minor: TotalText
+
+
+class ExchangePreview(BaseModel):
+    effective_date: date
+    from_currency: CurrencyCode
+    to_currency: CurrencyCode
+    actual_rate: str
+    effective_rate: str | None
+    fee_status: Literal["explicit", "none", "unknown"]
+    fee_currency: CurrencyCode | None
+    balances: list[ExchangeBalance]
+
+
 class EventDetail(EventSummary):
     command: EventInput | None
     recorded_at: str
     posted_at: str | None
     lines: list[JournalLine]
+    actual_exchange_rate: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Correction(BaseModel):
