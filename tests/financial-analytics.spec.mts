@@ -66,7 +66,7 @@ async function post(page: Page, type: string, amount: string, name: string, opti
   await form.getByRole('combobox', { name: type === 'transfer' ? 'Со счёта' : 'Счёт', exact: true }).selectOption({ label: `${name} · ${options.currency ?? 'USD'}` });
   await form.locator('input[name="amount"]').fill(amount);
   if (options.category) await form.getByLabel('Категория').selectOption(options.category);
-  if (options.related) await form.getByRole('combobox', { name: type === 'transfer' ? 'На счёт' : 'Счёт обязательств', exact: true }).selectOption({ label: `${options.related} · USD` });
+  if (options.related) await form.getByRole('combobox', { name: type === 'transfer' ? 'На счёт' : 'Счёт обязательств', exact: true }).selectOption({ label: `${options.related} · ${options.currency ?? 'USD'}` });
   if (options.fee) await form.getByLabel('Комиссия').fill(options.fee);
   if (options.date) await form.getByLabel('Дата операции').fill(options.date);
   if (options.note) await form.getByLabel('Примечание').fill(options.note);
@@ -351,12 +351,12 @@ test('six-currency book reconciles UI, consolidated valuation and SQLite after e
   const book = [
     { currency: 'USD', name: 'Банк USD', units: '1000', minor: '101000' },
     { currency: 'USD', name: 'Кошелёк USD', units: '100', minor: '15000' },
-    { currency: 'EUR', name: 'Кошелёк EUR', units: '100', minor: '19500' },
+    { currency: 'EUR', name: 'Кошелёк EUR', units: '100', minor: '18500' },
     { currency: 'RUB', name: 'Кошелёк RUB', units: '10000', minor: '1000000' },
     { currency: 'UZS', name: 'Кошелёк UZS', units: '1250000', minor: '125000000' },
     { currency: 'THB', name: 'Кошелёк THB', units: '1000', minor: '100000' },
     { currency: 'VND', name: 'Кошелёк VND', units: '2500000', minor: '2500000' },
-    { currency: 'EUR', name: 'Долг EUR', units: '50', minor: '5000', kind: 'liability' },
+    { currency: 'EUR', name: 'Долг EUR', units: '50', minor: '4000', kind: 'liability' },
     { currency: 'EUR', name: 'Запасной EUR', units: '1', minor: '100' },
   ];
   const fx = page.locator('[data-fx-metric="net_worth"]');
@@ -435,6 +435,7 @@ test('six-currency book reconciles UI, consolidated valuation and SQLite after e
     await post(page, 'expense', '40', 'Банк USD', { date: moved, category: 'food' });
     await post(page, 'transfer', '50', 'Банк USD', { date: moved, related: 'Кошелёк USD' });
     await post(page, 'other_income', '10', 'Кошелёк EUR', { date: moved, currency: 'EUR', category: 'dividends' });
+    await post(page, 'loan_payment', '10', 'Кошелёк EUR', { date: moved, currency: 'EUR', related: 'Долг EUR' });
 
     await enterExchange('100', '80');
     await review();
@@ -501,13 +502,13 @@ test('six-currency book reconciles UI, consolidated valuation and SQLite after e
     await expect(fx).toHaveText(/1\s694,40\sUSD/);
     await expect(page.getByRole('img', { name: 'График капитала в базовой валюте' }).locator('canvas')).toBeVisible();
     const report = await evaluate();
-    expect(report.capital.assets.value).toBe('176440');
-    expect(report.capital.liabilities.value).toBe('7000');
+    expect(report.capital.assets.value).toBe('175040');
+    expect(report.capital.liabilities.value).toBe('5600');
     expect(report.opening.net_worth.value).toBe('148610');
     expect(report.bridge.components).toMatchObject({ operations: '17200', openings: '0', execution: '200', fees: '0', revaluation: '3430' });
     expect(Object.fromEntries(report.accounts.map((row: { name: string; native_minor: string }) => [row.name, row.native_minor])))
       .toEqual(Object.fromEntries(book.map((row) => [row.name, row.minor])));
-    expect(report.accounts.find((row: { name: string }) => row.name === 'Кошелёк EUR')).toMatchObject({ archived: true, native_minor: '19500', base_minor: '27300' });
+    expect(report.accounts.find((row: { name: string }) => row.name === 'Кошелёк EUR')).toMatchObject({ archived: true, native_minor: '18500', base_minor: '25900' });
     const detail = await (await page.request.get(api(`/ledger/events/${replacement}`))).json();
     expect(detail.command).toMatchObject({ amount_minor: '10000', received_minor: '8500' });
 
@@ -552,6 +553,69 @@ print(json.dumps(dict(c.execute(
     }
     expect(external).toEqual([]);
     expect(errors).toEqual([]);
+  } finally {
+    await stop(child);
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  }
+});
+
+test('consolidated filters are keyboard accessible and missing debt is never a complete capital total', async ({ page }) => {
+  test.setTimeout(60_000);
+  const dataDir = await mkdtemp(join(tmpdir(), 'atlas-fx-audit-browser-'));
+  const port = await isolatedPort();
+  const origin = `http://127.0.0.1:${port}`;
+  const day = firstOfMonth(-1);
+  const child = startBook(port, dataDir);
+  const unexpected: string[] = [];
+  page.on('pageerror', (error) => unexpected.push(error.message));
+  const metric = (name: string) => page.locator(`[data-fx-metric="${name}"]`);
+
+  try {
+    await serverReady(child, origin);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(origin + '/accounts');
+    await page.getByRole('checkbox', { name: confirmation }).check();
+    await addAccount(page, 'Синтетический резерв', 'bank', 'USD');
+    await addAccount(page, 'Синтетический долг', 'liability', 'VND');
+    await page.goto(origin + '/cash-flow');
+    await post(page, 'opening', '1200', 'Синтетический резерв', { date: day });
+    await post(page, 'opening', '9007199254740995', 'Синтетический долг', { date: day, currency: 'VND' });
+    await post(page, 'expense', '30', 'Синтетический резерв', { date: day, category: 'food' });
+    await page.goto(origin + '/');
+    await page.getByRole('button', { name: 'Финансовая книга', exact: true }).click();
+    await page.getByRole('button', { name: 'В базовой валюте' }).click();
+    await expect(metric('assets')).toHaveText(/1\s170,00\sUSD/);
+    await expect(metric('net_worth')).toHaveText('—');
+    await expect(metric('net_worth').locator('..')).toContainText(/Известная часть\s1\s170,00\sUSD/);
+    await expect(metric('liabilities')).toHaveText('—');
+
+    const disclosure = page.getByText('Фильтры доходов и расходов', { exact: true });
+    await disclosure.focus();
+    await disclosure.press('Enter');
+    await expect(page.getByRole('combobox', { name: 'Валюта операции' })).toBeVisible();
+    await page.getByRole('combobox', { name: 'Валюта операции' }).selectOption('USD');
+    const requested = page.waitForResponse((response) => response.url().includes('category=food'));
+    await page.getByRole('combobox', { name: 'Категория потока' }).selectOption('food');
+    expect((await requested).ok()).toBeTruthy();
+    await page.getByRole('combobox', { name: 'Тип потока' }).selectOption('expense');
+    await expect(metric('expense')).toHaveText(/30,00\sUSD/);
+    await expect(metric('net_worth')).toHaveText('—');
+
+    await page.goto(origin + '/fx-rates');
+    await page.getByRole('combobox', { name: 'Исходная валюта', exact: true }).selectOption('VND');
+    await page.getByLabel('Дата оценки', { exact: true }).fill(day);
+    await page.getByRole('button', { name: 'Добавить ручной курс' }).click();
+    const rateForm = page.locator('form.ledger-form');
+    await rateForm.locator('[name="rate"]').fill('0.00004');
+    await rateForm.getByLabel('Источник курса').fill('Синтетический источник');
+    await rateForm.getByLabel('Основание').fill('Контроль округления');
+    await rateForm.getByRole('button', { name: 'Сохранить курс' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Курс сохранён.' })).toBeVisible();
+    await page.goto(origin + '/');
+    await expect(metric('liabilities')).toHaveText(/360\s287\s970\s189,64\sUSD/);
+    await expect(page.getByText(/9\s007\s199\s254\s740\s995\sVND/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    expect(unexpected).toEqual([]);
   } finally {
     await stop(child);
     await rm(dataDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });

@@ -703,28 +703,35 @@ def preview_exchange(engine, payload: EventInput, event_id=None, confirmed=False
     with immediate_transaction(engine) as connection:
         changes = defaultdict(int)
         permitted = frozenset()
+        restored_ids = []
         if event_id is not None:
-            original = require_event(connection, event_id)
+            original = require_replaceable_event(connection, event_id)
             permitted = correction_accounts(connection, original, payload, confirmed)
             if not connection.scalar(
                 select(events.c.id).where(events.c.reversal_of == event_id)
             ):
                 for account_id, amount in connection.execute(
-                    select(
-                        journal_lines.c.account_id, journal_lines.c.amount_minor
-                    ).where(
+                    select(journal_lines.c.account_id, journal_lines.c.amount_minor)
+                    .join(accounts)
+                    .where(
                         journal_lines.c.event_id == event_id,
                         original.effective_date <= payload.effective_date,
+                        accounts.c.kind.in_(USER_KINDS),
                     )
                 ):
                     changes[account_id] -= amount
+                    restored_ids.append(account_id)
         for line in generate_lines(connection, payload, archived_ids=permitted):
             changes[line["account_id"]] += line["amount_minor"]
         source = user_account(connection, payload.account_id)
         target = user_account(connection, payload.related_account_id)
         fee_account = user_account(connection, payload.fee_account_id or source.id)
         balances = []
-        for account in {row.id: row for row in (source, target, fee_account)}.values():
+        visible_accounts = {row.id: row for row in (source, target, fee_account)}
+        for account_id in dict.fromkeys(restored_ids):
+            if account_id not in visible_accounts and changes[account_id]:
+                visible_accounts[account_id] = user_account(connection, account_id)
+        for account in visible_accounts.values():
             before = signed_balance(connection, account.id, payload.effective_date)
             delta = changes[account.id]
             balances.append(
@@ -979,6 +986,17 @@ def correction_accounts(
     return frozenset(permitted)
 
 
+def require_replaceable_event(connection, event_id):
+    original = require_event(connection, event_id)
+    if original.status != "posted" or original.type == "reversal":
+        raise LedgerError("event_cannot_be_reversed", 409)
+    if connection.scalar(
+        select(events.c.id).where(events.c.replacement_of == event_id)
+    ):
+        raise LedgerError("event_already_replaced", 409)
+    return original
+
+
 def correct(
     engine: Engine,
     event_id: int,
@@ -991,9 +1009,7 @@ def correct(
     with immediate_transaction(engine) as connection:
 
         def perform():
-            original = require_event(connection, event_id)
-            if original.status != "posted" or original.type == "reversal":
-                raise LedgerError("event_cannot_be_reversed", 409)
+            original = require_replaceable_event(connection, event_id)
             archived_ids = correction_accounts(
                 connection, original, payload, confirm_account_change
             )
@@ -1002,10 +1018,6 @@ def correct(
             )
             if reversal_id is None:
                 reversal_id = reverse_event(connection, event_id, reason)
-            if connection.scalar(
-                select(events.c.id).where(events.c.replacement_of == event_id)
-            ):
-                raise LedgerError("event_already_replaced", 409)
             replacement_id = create_event_row(
                 connection, payload, replacement_of=event_id, correction_reason=reason
             )

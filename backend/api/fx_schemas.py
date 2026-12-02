@@ -3,7 +3,14 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from backend.api.analytics_schemas import Basis, Period, Window
-from backend.api.ledger_schemas import AccountId, CalendarDate, Command, CurrencyCode
+from backend.api.ledger_schemas import (
+    AccountId,
+    CalendarDate,
+    CategoryCode,
+    Command,
+    CurrencyCode,
+    HistoryKind,
+)
 from backend.services.money import DECIMAL_PATTERN
 
 DecimalInput = Annotated[
@@ -86,6 +93,10 @@ class ValuationQuery(Command):
     basis: Basis = "cash_received"
     mode: Mode = "estimated"
     account: AccountId | None = None
+    source_currency: CurrencyCode | None = None
+    category: CategoryCode | None = None
+    category_scope: Literal["subtree", "direct"] = "subtree"
+    kind: HistoryKind | None = None
     include_inputs: bool = False
     known_at: Timestamp | None = None
 
@@ -122,6 +133,7 @@ class ValuationResponse(BaseModel):
     policy_id: int
     basis: Basis
     mode: Mode
+    flow_filters: dict[str, str | None]
     opening: dict[str, FxMetric]
     capital: dict[str, FxMetric]
     flows: dict[str, FxMetric]

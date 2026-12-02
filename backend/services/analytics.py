@@ -170,7 +170,14 @@ def month_windows(window):
 
 
 def fact_rows(
-    filters, window, catalog, measure=None, *, all_currencies=False, known_at=None
+    filters,
+    window,
+    catalog,
+    measure=None,
+    *,
+    all_currencies=False,
+    known_at=None,
+    source_currency=None,
 ):
     """One row per economically relevant journal line, using original metadata for reversals."""
     original = events.alias("reversed_event")
@@ -263,6 +270,8 @@ def fact_rows(
     )
     if not all_currencies:
         query = query.where(journal_lines.c.currency_code == filters.currency)
+    if source_currency:
+        query = query.where(journal_lines.c.currency_code == source_currency)
     if known_at:
         query = query.where(events.c.posted_at <= known_at)
     if filters.kind:

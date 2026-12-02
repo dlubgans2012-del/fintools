@@ -6,7 +6,7 @@ import { Button } from '../../components/ui/button';
 import { api } from '../../lib/api';
 import { AnalyticsChart } from '../analytics/AnalyticsChart';
 import { formatRate, type Period } from '../analytics/analytics';
-import { displayDate, errorMessage, formatMinor, localDate } from '../ledger/ledger';
+import { displayDate, errorMessage, eventLabels, formatMinor, localDate } from '../ledger/ledger';
 import type { PreferencesContext } from '../settings/preferences';
 import { RateEvidence } from './RatesPage';
 import { fxWrite, useFxCatalog, type CurrencyPosition, type Metric, type Policy, type Valuation } from './fx';
@@ -40,17 +40,24 @@ export function ValuationPanel() {
   const [basis, setBasis] = useState('cash_received');
   const [mode, setMode] = useState('estimated');
   const [account, setAccount] = useState('');
+  const [sourceCurrency, setSourceCurrency] = useState('');
+  const [category, setCategory] = useState('');
+  const [kind, setKind] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const valid = period !== 'custom' || Boolean(start && end && start <= end && end <= localDate());
   const filters = new URLSearchParams({ period, basis, mode });
   if (period === 'custom') { filters.set('start', start); filters.set('end', end); }
   if (account) filters.set('account', account);
+  if (sourceCurrency) filters.set('source_currency', sourceCurrency);
+  if (category) filters.set('category', category);
+  if (kind) filters.set('kind', kind);
   const result = useQuery({
     queryKey: ['fx', 'valuation', policy.data?.id, filters.toString()],
     queryFn: () => api<Valuation>(`/fx/valuation?${filters}`), enabled: valid && !!policy.data,
   });
   const currencies = reference.data?.currencies ?? [];
+  const categories = [...reference.data?.expense_categories ?? [], ...reference.data?.income_categories ?? []];
   const data = result.data;
   const currency = currencies.find((item) => item.code === data?.currency);
 
@@ -87,6 +94,24 @@ export function ValuationPanel() {
           <label>Основа потоков<select value={basis} onChange={(e) => setBasis(e.target.value)}><option value="cash_received">По кассе</option>
             <option value="accrual">По начислению</option></select></label>
         </div>
+        <details className="analytics-method">
+          <summary>Фильтры доходов и расходов</summary>
+          <p className="analytics-help">Фильтры применяются к денежным потокам. Капитал и его переоценка учитывают все операции выбранных счетов.</p>
+          <div className="ledger-fields">
+            <label>Валюта операции<select value={sourceCurrency} onChange={(event) => setSourceCurrency(event.target.value)}>
+              <option value="">Все валюты</option>
+              {currencies.map(({ code, name }) => <option key={code} value={code}>{code} · {name}</option>)}
+            </select></label>
+            <label>Категория потока<select value={category} onChange={(event) => setCategory(event.target.value)}>
+              <option value="">Все категории</option>
+              {categories.map(({ code, name, archived_at }) => <option key={code} value={code}>{name}{archived_at && ' · архив'}</option>)}
+            </select></label>
+            <label>Тип потока<select value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="">Все типы</option>
+              {Object.entries(eventLabels).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+            </select></label>
+          </div>
+        </details>
         <p className="analytics-help"><Link to="/fx-rates">Валютные курсы и источники</Link>{data && ` · ${displayDate(data.window.start)} — ${displayDate(data.window.end)}`}</p>
       </section>}
     {!valid ? <p className="action-error" role="alert">Укажите корректный период до сегодняшнего дня включительно.</p> :

@@ -206,6 +206,7 @@ export function EventForm({ accounts, reference, enabled, initialAccount, correc
           {kind === 'refund' && !refund && !initial?.refund_of && <label>Номер расхода<input name="refund_of" type="number" min="1" required /></label>}
           <label>Примечание<input name="description" maxLength={250} defaultValue={initial?.description ?? ''} /></label>
         </div>
+        {exchange && <p className="analytics-help">Введите суммы обмена без отдельно списанной комиссии. Если известны только итоговые суммы из выписки, оставьте комиссию пустой.</p>}
         {changesAccounts && (
           <label className="ledger-checkbox" key={`${selected?.id}/${selectedRelated?.id}/${feeId}/${kind}`}>
             <input type="checkbox" name="confirm_account_change" required />Подтверждаю изменение счёта исходной операции

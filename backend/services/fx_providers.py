@@ -17,7 +17,7 @@ from backend.services import fx
 from backend.services.ledger import LedgerError, now
 from backend.services.money import MoneyError
 from backend.storage.database import immediate_transaction
-from backend.storage.fx import downloads
+from backend.storage.fx import downloads, provider_responses
 from backend.storage.ledger import currencies
 
 MAX_DOWNLOAD_BYTES = 2_000_000
@@ -49,7 +49,8 @@ def cbu_rows(content):
 
 
 def cbr_rows(content):
-    if b"<!DOCTYPE" in content.upper() or b"<!ENTITY" in content.upper():
+    markup = content.replace(b"\0", b"").upper()
+    if b"<!DOCTYPE" in markup or b"<!ENTITY" in markup:
         raise ValueError("Unsupported XML document type")
     root = fromstring(content)
     if root.tag != "ValCurs":
@@ -114,7 +115,10 @@ def fetch(public_url):
                     raise LedgerError("fx_provider_invalid", 502)
                 return content
         except HTTPError as error:
-            retryable = error.code in (429, 500, 502, 503, 504)
+            retryable = error.code in (500, 502, 503, 504) or (
+                error.code == 429
+                and (error.headers is None or error.headers.get("Retry-After") is None)
+            )
             if not retryable:
                 break
         except (URLError, TimeoutError, OSError):
@@ -177,6 +181,8 @@ def import_day(engine, payload, transport=None):
     saved = 0
     try:
         content = (transport or fetch)(provider.url(payload.on))
+        if len(content) > MAX_DOWNLOAD_BYTES:
+            raise LedgerError("fx_provider_invalid", 502)
         rows = provider.parse(content)
         retrieved = now()
         digest = hashlib.sha256(content).hexdigest()
@@ -195,6 +201,17 @@ def import_day(engine, payload, transport=None):
                 or len({row.code for row in selected}) != len(selected)
             ):
                 raise LedgerError("fx_provider_invalid", 502)
+            connection.execute(
+                insert(provider_responses)
+                .values(
+                    source_id=source,
+                    payload_hash=digest,
+                    body=content,
+                    first_retrieved_at=retrieved,
+                    adapter_version="1",
+                )
+                .on_conflict_do_nothing()
+            )
             for row in selected:
                 result = fx.record_quote(
                     connection,
@@ -221,6 +238,14 @@ def import_day(engine, payload, transport=None):
                 )
                 .values(completed_at=now())
             )
+    except LedgerError as error:
+        if error.code in (
+            "fx_downloads_disabled",
+            "fx_provider_unavailable",
+            "fx_provider_invalid",
+        ):
+            raise
+        raise LedgerError("fx_provider_invalid", 502) from None
     except (
         ValueError,
         KeyError,
@@ -228,9 +253,7 @@ def import_day(engine, payload, transport=None):
         AttributeError,
         ParseError,
         MoneyError,
-    ) as error:
-        if isinstance(error, LedgerError):
-            raise
+    ):
         raise LedgerError("fx_provider_invalid", 502) from None
     return {
         "source_id": source,

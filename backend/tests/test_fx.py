@@ -634,3 +634,117 @@ def test_provider_contracts_opt_in_cached_and_no_future_quotes(book):
     assert fx_providers.cbr_rows(xml.encode())[0].rate == "97.1"
     with engine.connect() as connection:
         assert len(connection.execute(select(observations)).all()) == 5
+
+
+def test_provider_cross_uses_one_response_and_keeps_old_versions(book, monkeypatch):
+    policy(book, allow_downloads=True)
+    engine = book.app.state.engine
+    on = date.fromisoformat(DAY)
+    payload = QuoteDownload(on=on)
+
+    def download(rows, timestamp, refresh=False):
+        monkeypatch.setattr(fx_providers, "now", lambda: timestamp)
+        public = json.dumps(
+            [
+                {"Ccy": code, "Rate": value, "Date": "03.01.2025", "Nominal": nominal}
+                for code, value, nominal in rows
+            ]
+        ).encode()
+        request = payload.model_copy(update={"refresh": refresh})
+        return fx_providers.import_day(engine, request, lambda _: public)
+
+    first = [("USD", "100", 1), ("EUR", "120", 1)]
+    partial = [("EUR", "150", 1)]
+    amended = [("USD", "100", 1), ("EUR", "150", 1)]
+    assert download(first, "2025-01-03T12:00:00+00:00")["saved"] == 2
+    assert download(partial, "2025-01-03T12:01:00+00:00", refresh=True)["saved"] == 1
+    old_cross = rate(book, "EUR", "USD")
+    assert old_cross["rate"] == "1.2"
+    assert download(amended, "2025-01-03T12:02:00+00:00", refresh=True)["saved"] == 2
+    new_cross = rate(book, "EUR", "USD")
+    assert new_cross["rate"] == "1.5"
+    assert (
+        new_cross["quotes"][0]["payload_hash"] == new_cross["quotes"][1]["payload_hash"]
+    )
+    assert download(amended, "2025-01-03T12:03:00+00:00", refresh=True)["saved"] == 0
+    assert rate(book, "EUR", "USD")["quotes"] == new_cross["quotes"]
+    with engine.connect() as db:
+        assert (
+            db.exec_driver_sql(
+                "SELECT count(*) FROM fx_provider_responses"
+            ).scalar_one()
+            == 3
+        )
+
+
+def test_bridge_change_reconciles_displayed_capital_at_rounding_boundary(book):
+    vnd = account(book, "Небольшой остаток VND", currency="VND")
+    post(book, "opening", vnd, 100, "2025-01-02")
+    quote(book, "VND", "USD", "0.00004", "2025-01-02")
+    quote(book, "VND", "USD", "0.00006")
+    data = view(book)
+    assert data["opening"]["net_worth"]["value"] == "0"
+    assert data["capital"]["net_worth"]["value"] == "1"
+    bridge = data["bridge"]
+    assert bridge["change_minor"] == "1"
+    assert bridge["components"]["revaluation"] == "0"
+    assert bridge["rounding_minor"] == "1"
+    assert Decimal(bridge["calculation_residual"]) == 0
+
+
+def test_exchange_correction_preview_includes_restored_accounts(book):
+    usd = account(book, "Списание")
+    old_eur = account(book, "Прежнее зачисление", currency="EUR")
+    new_eur = account(book, "Новое зачисление", currency="EUR")
+    fee = account(book, "Прежняя комиссия", currency="VND")
+    original = exchange(book, usd, old_eur, fee_account_id=fee, fee_minor="2000")
+    body = original["command"] | {
+        "related_account_id": new_eur,
+        "fee_minor": "0",
+        "fee_account_id": None,
+        "correction_reason": "Сверка",
+        "confirm_account_change": True,
+    }
+    pending = f"{BASE}/ledger/exchange-preview/{original['id']}"
+    preview = result(book.post(pending, headers=SYNTHETIC, json=body))
+    assert {b["account_id"]: b["change_minor"] for b in preview["balances"]} == {
+        usd: "0",
+        old_eur: "-9000",
+        new_eur: "9000",
+        fee: "2000",
+    }
+    result(
+        book.post(
+            EVENTS + f"/{original['id']}/correction", headers=headers(), json=body
+        )
+    )
+    assert book.post(pending, headers=SYNTHETIC, json=body).status_code == 409
+
+
+def test_consolidated_flow_filters_keep_capital_and_scope_expense(book):
+    usd = account(book, "USD")
+    eur = account(book, "EUR", currency="EUR")
+    post(book, "opening", usd, 10000, DAY)
+    post(book, "opening", eur, 10000, DAY)
+    post(book, "expense", usd, 200, DAY, category_code="food")
+    post(book, "expense", eur, 100, DAY, category_code="food")
+    post(book, "expense", eur, 500, DAY, category_code="housing")
+    quote(book, "EUR", "USD", "1.2")
+    full = view(book)
+    scoped = view(book, source_currency="EUR", category="food", kind="expense")
+    assert full["flows"]["expense"]["value"] == "920"
+    assert scoped["flows"]["expense"]["value"] == "120"
+    assert scoped["capital"] == full["capital"]
+    assert scoped["bridge"] == full["bridge"]
+
+
+def test_missing_expense_quote_leaves_supported_income_complete(book):
+    usd = account(book, "USD")
+    eur = account(book, "EUR", currency="EUR")
+    post(book, "salary", usd, 10000, DAY)
+    post(book, "expense", eur, 500, DAY, category_code="food")
+    data = view(book)
+    assert data["flows"]["income"]["value"] == "10000"
+    assert data["flows"]["active_income"]["value"] == "10000"
+    assert data["flows"]["expense"]["value"] is None
+    assert data["flows"]["savings_rate"]["value"] is None

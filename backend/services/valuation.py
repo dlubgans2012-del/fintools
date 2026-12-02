@@ -13,6 +13,13 @@ from backend.services.money import DECIMAL_CONTEXT, MoneyError
 from backend.storage.ledger import accounts, currencies, events, journal_lines
 
 RATIO_KEYS = {"savings_rate", "passive_share", "passive_coverage"}
+FLOW_DEPENDENCIES = {
+    "cash_flow": {"cfo", "cfi", "cff"},
+    "savings_amount": {"disposable_income", "cash_consumption"},
+    "savings_rate": {"disposable_income", "cash_consumption"},
+    "passive_share": {"passive", "income", "unclassified_income"},
+    "passive_coverage": {"passive_received", "cash_consumption"},
+}
 POLICY = "CA-FM-1.1/FX-1"
 
 
@@ -304,19 +311,24 @@ class Journal:
             )
         complete = complete and not missing
         change = closing - opening
-        displayed = {key: minor(value) for key, value in components.items()}
-        # Independent display rounding is reconciled explicitly.
+        displayed = {
+            key: minor(value) if complete else None for key, value in components.items()
+        }
+        displayed_opening = minor(opening) if complete else None
+        displayed_closing = minor(closing) if complete else None
+        displayed_change = (
+            int(displayed_closing) - int(displayed_opening) if complete else None
+        )
+        # Reconcile the same rounded endpoints shown in the report.
         raw_residual = change - sum(components.values())
         return {
             "status": "incomplete" if not complete else "stale" if stale else "ok",
-            "start_minor": minor(opening) if complete else None,
-            "end_minor": minor(closing) if complete else None,
-            "change_minor": minor(change) if complete else None,
-            "components": displayed if complete else {key: None for key in components},
+            "start_minor": displayed_opening,
+            "end_minor": displayed_closing,
+            "change_minor": str(displayed_change) if complete else None,
+            "components": displayed,
             "rounding_minor": str(
-                int(minor(closing))
-                - int(minor(opening))
-                - sum(int(value) for value in displayed.values())
+                displayed_change - sum(int(value) for value in displayed.values())
             )
             if complete
             else None,
@@ -324,10 +336,29 @@ class Journal:
         }
 
 
-def consolidated_flows(connection, filters, window, cutoff, conversion, catalog):
+def affected_metrics(row, basis):
+    contribution = analytics.Flows()
+    contribution.add(row, basis)
+    keys = {
+        key
+        for group in (contribution.values, contribution.gross_unknown)
+        for key, value in group.items()
+        if value
+    }
+    return keys | {key for key, inputs in FLOW_DEPENDENCIES.items() if keys & inputs}
+
+
+def consolidated_flows(
+    connection, filters, window, cutoff, conversion, catalog, source_currency
+):
     facts = (
         analytics.fact_rows(
-            filters, window, catalog, all_currencies=True, known_at=cutoff
+            filters,
+            window,
+            catalog,
+            all_currencies=True,
+            known_at=cutoff,
+            source_currency=source_currency,
         )
         .subquery()
         .c
@@ -353,20 +384,20 @@ def consolidated_flows(connection, filters, window, cutoff, conversion, catalog)
     ).group_by(*group)
     totals = analytics.Flows()
     points = defaultdict(analytics.Flows)
-    missing_months = defaultdict(set)
-    stale_months = set()
+    missing_months = defaultdict(lambda: defaultdict(set))
+    stale_months = defaultdict(set)
     for row in connection.execute(query):
         if int(row.amount_minor) == 0 and int(row.withholding) == 0:
             continue
         month = row.effective_date.isoformat()[:7]
         rate = conversion.at(row.currency_code, row.effective_date)
         if rate.value is None:
-            missing_months[month].add(
-                "stale_fx" if rate.status == "stale" else "missing_fx"
-            )
+            reason = "stale_fx" if rate.status == "stale" else "missing_fx"
+            for metric in affected_metrics(row, filters.basis):
+                missing_months[month][metric].add(reason)
             continue
         if rate.status == "stale":
-            stale_months.add(month)
+            stale_months[month].update(affected_metrics(row, filters.basis))
         factor = rate.value.scaleb(
             conversion.exponents[conversion.base]
             - conversion.exponents[row.currency_code]
@@ -381,24 +412,25 @@ def flow_view(flows, missing, stale, has_accounts):
     for name, result in flows.metrics(has_accounts=has_accounts).items():
         if result.status == "unavailable":
             continue
-        reasons = set(missing)
+        missing_reasons = missing.get(name, ())
+        reasons = set(missing_reasons)
         if result.reason:
             reasons.add(result.reason)
         if name in RATIO_KEYS:
             status = result.status
-            if stale and result.value is not None:
+            if name in stale and result.value is not None:
                 reasons.add("stale_fx")
                 if status == "ok":
                     status = "stale"
             output[name] = {
-                "value": result.value if not missing else None,
+                "value": result.value if not missing_reasons else None,
                 "known_subtotal": None,
-                "status": "incomplete" if missing else status,
+                "status": "incomplete" if missing_reasons else status,
                 "reason": sorted(reasons),
             }
         elif result.value is not None:
             output[name] = amount_metric(
-                Decimal(result.value), sorted(missing), stale=stale
+                Decimal(result.value), sorted(missing_reasons), stale=name in stale
             )
         else:
             output[name] = {
@@ -406,7 +438,7 @@ def flow_view(flows, missing, stale, has_accounts):
                 "known_subtotal": minor(Decimal(result.known_subtotal))
                 if result.known_subtotal is not None
                 else None,
-                "status": "incomplete" if missing else result.status,
+                "status": "incomplete" if missing_reasons else result.status,
                 "reason": sorted(reasons),
             }
     return output
@@ -419,6 +451,11 @@ def report(engine, query):
         policy = fx.read_policy(connection, cutoff)
         base = query.base_currency or policy.base_currency
         ledger.currency_record(connection, base)
+        if query.source_currency:
+            ledger.currency_record(connection, query.source_currency)
+        catalog = read_categories(connection)
+        if query.category and query.category not in catalog:
+            raise ledger.LedgerError("category_not_found", 404)
         if query.account:
             ledger.user_account(connection, query.account)
         filters = Filters(
@@ -428,6 +465,9 @@ def report(engine, query):
             basis=query.basis,
             currency=base,
             account=query.account,
+            category=query.category,
+            category_scope=query.category_scope,
+            kind=query.kind,
         )
         today = date.today()
         if query.period == "all":
@@ -477,7 +517,13 @@ def report(engine, query):
             opening_day, balances, conversion
         )
         totals, points, missing, stale = consolidated_flows(
-            connection, filters, window, cutoff, conversion, read_categories(connection)
+            connection,
+            filters,
+            window,
+            cutoff,
+            conversion,
+            catalog,
+            query.source_currency,
         )
         movements = iter(sorted(journal.by_day.items()))
         pending = next(movements, None)
@@ -493,7 +539,7 @@ def report(engine, query):
             )
             month = interval.start.isoformat()[:7]
             flows = flow_view(
-                points[month], missing[month], month in stale, coverage["positions"] > 0
+                points[month], missing[month], stale[month], coverage["positions"] > 0
             )
             history.append(
                 {
@@ -527,6 +573,10 @@ def report(engine, query):
                     )
                 )
             event_ids = list(connection.scalars(inputs.order_by(events.c.id)))
+        missing_metrics = defaultdict(set)
+        for month_missing in missing.values():
+            for metric, reasons in month_missing.items():
+                missing_metrics[metric].update(reasons)
         return {
             "currency": base,
             "exponent": exponents[base],
@@ -537,12 +587,18 @@ def report(engine, query):
             "policy_id": policy.id,
             "basis": filters.basis,
             "mode": query.mode,
+            "flow_filters": {
+                "source_currency": query.source_currency,
+                "category": query.category,
+                "category_scope": query.category_scope,
+                "kind": query.kind,
+            },
             "opening": opening,
             "capital": current,
             "flows": flow_view(
                 totals,
-                set().union(*missing.values()),
-                bool(stale),
+                missing_metrics,
+                set().union(*stale.values()),
                 coverage["positions"] > 0,
             ),
             "accounts": details,

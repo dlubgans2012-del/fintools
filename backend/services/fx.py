@@ -117,7 +117,7 @@ def record_quote(
     if quote_type == "manual":
         if (latest.id if latest else None) != supersedes_id:
             raise LedgerError("fx_version_conflict", 409)
-    elif latest and (latest.source_rate, latest.source_unit) == (amount, unit):
+    elif latest and latest.payload_hash == raw_hash:
         return latest
     if raw_hash is None:
         values = [
@@ -241,6 +241,7 @@ class Rate:
                     "recorded_at": row.recorded_at,
                     "quote_type": row.quote_type,
                     "quality": row.quality,
+                    "payload_hash": row.payload_hash,
                     "published_at": row.published_at,
                 }
                 for row in self.evidence
@@ -260,6 +261,7 @@ class RateBook:
             "cbr" if policy.provider == "cbu" else "cbu",
         )
         self.quotes = defaultdict(dict)
+        self.response_rows = defaultdict(lambda: defaultdict(dict))
         self.allowed = defaultdict(set)
         self.edges = defaultdict(set)
         for row in connection.execute(
@@ -282,6 +284,8 @@ class RateBook:
                 (row.to_currency, row.from_currency),
             ):
                 key = (*dataset, start, end)
+                if row.quote_type == "reference":
+                    self.response_rows[key][row.rate_date][row.payload_hash] = row
                 prior = self.quotes[key].get(row.rate_date)
                 if (
                     prior is None
@@ -292,7 +296,7 @@ class RateBook:
                 self.edges[(*dataset, start)].add(end)
             self.allowed[row.source_id].add(row.dataset_key)
         self.dates = {key: sorted(rows) for key, rows in self.quotes.items()}
-        self.cross_dates = {}
+        self.crosses = {}
         self.cache = {}
 
     def candidates(self, source, start, end, day):
@@ -309,19 +313,35 @@ class RateBook:
                 left = (source, dataset, start, anchor)
                 right = (source, dataset, anchor, end)
                 pair = left, right
-                if pair not in self.cross_dates:
-                    self.cross_dates[pair] = sorted(
-                        self.quotes[left].keys() & self.quotes[right].keys()
-                    )
-                common = self.cross_dates[pair]
+                if pair not in self.crosses:
+                    coherent = self.coherent_quotes(source, left, right)
+                    self.crosses[pair] = sorted(coherent), coherent
+                common, coherent = self.crosses[pair]
                 index = bisect_right(common, day) - 1
                 if index >= 0:
                     actual = common[index]
                     yield (
                         actual,
-                        (self.quotes[left][actual], self.quotes[right][actual]),
+                        coherent[actual],
                         anchor,
                     )
+
+    def coherent_quotes(self, source, left, right):
+        coherent = {}
+        for day in self.quotes[left].keys() & self.quotes[right].keys():
+            if source == "manual":
+                coherent[day] = self.quotes[left][day], self.quotes[right][day]
+                continue
+            first = self.response_rows[left][day]
+            second = self.response_rows[right][day]
+            snapshot = max(
+                first.keys() & second.keys(),
+                key=lambda digest: max(first[digest].id, second[digest].id),
+                default=None,
+            )
+            if snapshot is not None:
+                coherent[day] = first[snapshot], second[snapshot]
+        return coherent
 
     def resolve(self, start, end, day):
         key = start, end, day

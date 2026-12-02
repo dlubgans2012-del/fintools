@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Table,
     Text,
 )
@@ -72,4 +73,13 @@ downloads = Table(
     Column("requested_date", Date, primary_key=True),
     Column("started_at", Text, nullable=False),
     Column("completed_at", Text),
+)
+provider_responses = Table(
+    "fx_provider_responses",
+    metadata,
+    Column("source_id", Text, ForeignKey("fx_sources.id"), primary_key=True),
+    Column("payload_hash", Text, primary_key=True),
+    Column("body", LargeBinary, nullable=False),
+    Column("first_retrieved_at", Text, nullable=False),
+    Column("adapter_version", Text, nullable=False),
 )
