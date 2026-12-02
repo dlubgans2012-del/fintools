@@ -430,3 +430,19 @@ def test_cbr_nominal_one_hundred_and_explicit_manual_override(book, monkeypatch)
         book.post(FX + "/downloads", headers=SYNTHETIC, json={"on": DAY}).status_code
         == 403
     )
+
+
+def test_large_offsetting_positions_are_net_valued_before_rounding(book):
+    cash = account(book, "Положительная позиция", currency="EUR")
+    debt = account(book, "Отрицательная позиция", currency="EUR", kind="liability")
+    post(book, "opening", cash, 9223372036854775807, OPEN)
+    post(book, "opening", debt, 9223372036854775806, OPEN)
+    precise_rate = "1234567890123456789012345678901.5"
+    quote(book, "EUR", "USD", precise_rate, OPEN)
+    audit = view(book)
+    expected = str(round(Fraction(precise_rate)))
+    assert audit["capital"]["net_worth"]["value"] == expected
+    assert audit["structure"][0]["base_net_minor"] == expected
+    assert audit["bridge"]["start_minor"] == expected
+    assert audit["bridge"]["end_minor"] == expected
+    assert audit["bridge"]["change_minor"] == "0"

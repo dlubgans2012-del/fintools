@@ -30,6 +30,18 @@ def minor(value):
     return str(int(rounded))
 
 
+def total_decimals(values):
+    """Preserve all finite conversion terms when adding unlike magnitudes."""
+    values = [value for value in values if value]
+    if not values:
+        return Decimal(0)
+    digits = max(value.adjusted() for value in values)
+    scale = min(value.as_tuple().exponent for value in values)
+    with localcontext() as addition:
+        addition.prec = max(addition.prec, digits - scale + len(str(len(values))) + 1)
+        return sum(values, Decimal(0))
+
+
 def amount_metric(value, missing=(), *, stale=False):
     if missing:
         return {
@@ -140,16 +152,11 @@ class Journal:
                 )
 
     def snapshot(self, day, balances, conversion, *, with_accounts=False):
-        totals = {
-            "assets": Decimal(0),
-            "liabilities": Decimal(0),
-            "net_worth": Decimal(0),
-        }
         incomplete = defaultdict(set)
         stale = defaultdict(bool)
         details, per_currency = (
             [],
-            defaultdict(lambda: [0, 0, Decimal(0), Decimal(0), 0]),
+            defaultdict(lambda: [0, 0, 0]),
         )
         count = covered = 0
         for key, row in self.rows.items():
@@ -178,7 +185,7 @@ class Journal:
             ratio = per_currency[row.currency_code]
             ratio[0 if signed >= 0 else 1] += abs(signed)
             if not available:
-                ratio[4] += 1
+                ratio[2] += 1
                 reason = []
                 if opening == "unknown":
                     reason.append("opening_balances_unknown")
@@ -194,10 +201,6 @@ class Journal:
                     incomplete["liabilities"].add("opening_balances_unknown")
             else:
                 covered += 1
-            if converted is not None:
-                totals[bucket] += abs(converted)
-                totals["net_worth"] += converted
-                ratio[2 if signed >= 0 else 3] += abs(converted)
             if quote and quote.status == "stale" and converted is not None:
                 for item in affected:
                     stale[item] = True
@@ -228,11 +231,26 @@ class Journal:
                     }
                 )
         structure = []
-        for code, (assets, debt, valued_assets, valued_debt, missing) in sorted(
-            per_currency.items()
-        ):
-            total_assets = totals["assets"]
-            total_debt = totals["liabilities"]
+        valued = {}
+        for code, (assets, debt, _) in per_currency.items():
+            # Aggregate native minor units before converting each exposure.
+            valued[code] = tuple(
+                conversion.amount(balance, code, day)[0] or Decimal(0)
+                for balance in (assets, debt, assets - debt)
+            )
+        totals = dict(
+            zip(
+                ("assets", "liabilities", "net_worth"),
+                (
+                    total_decimals(currency[index] for currency in valued.values())
+                    for index in range(3)
+                ),
+                strict=True,
+            )
+        )
+        for code, (assets, debt, missing) in sorted(per_currency.items()):
+            valued_assets, valued_debt, valued_net = valued[code]
+            total_assets, total_debt = totals["assets"], totals["liabilities"]
             structure.append(
                 {
                     "currency": code,
@@ -243,9 +261,7 @@ class Journal:
                     "base_liabilities_minor": minor(valued_debt)
                     if not missing
                     else None,
-                    "base_net_minor": minor(valued_assets - valued_debt)
-                    if not missing
-                    else None,
+                    "base_net_minor": minor(valued_net) if not missing else None,
                     "asset_share": analytics.fraction(valued_assets, total_assets)
                     if not incomplete and total_assets
                     else None,
@@ -310,7 +326,6 @@ class Journal:
                 held, code, prior_day[code]
             )
         complete = complete and not missing
-        change = closing - opening
         displayed = {
             key: minor(value) if complete else None for key, value in components.items()
         }
@@ -320,7 +335,15 @@ class Journal:
             int(displayed_closing) - int(displayed_opening) if complete else None
         )
         # Reconcile the same rounded endpoints shown in the report.
-        raw_residual = change - sum(components.values())
+        raw_residual = total_decimals(
+            (
+                closing,
+                opening.copy_negate(),
+                *(value.copy_negate() for value in components.values()),
+            )
+        )
+        if complete and abs(raw_residual) > Decimal("0.5"):
+            raise MoneyError("fx_valuation_precision")
         return {
             "status": "incomplete" if not complete else "stale" if stale else "ok",
             "start_minor": displayed_opening,
